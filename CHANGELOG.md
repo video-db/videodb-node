@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.4.3] (Unreleased)
+
+Matches videodb-python 0.5.5. Capture binary 0.3.6 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
+
+### Added
+
+- **`rtstream.startTranscript(..., { keyterms })`**: names, acronyms or terms the transcriber should recognise and spell as given. Up to 100 strings of at most 50 characters, with `modelName: 'pro'`.
+- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.6 with verified archive checksums. SDK and binary versions are independent.
+- **Instant start.** Local recording starts at once. The `recording-live` event says when the live streams are ready, and a `LIVE_UNAVAILABLE` notice means recording continues without them.
+- **Authorized deferred capture** with `startRecording()`, including `live: false`, audio-only recording, fresh-token delivery and recovery, processing progress and partial recordings.
+- **Controls.** Window controls, and `pauseTracks()` / `resumeTracks()` by track name or channel ID.
+- **Resolution and notices.** 720p or 1080p, recording notices and `getNotices()`. Capabilities report resolutions, notices and instant start, and stay optional for older binaries.
+- **Meeting events.** Typed `meeting-detected` and `meeting-ended`, with microphone activity and the detecting app.
+
+### Changed
+
+- **`startSession()` returns `Promise<CaptureSessionStarted>`**, the recorder's start acknowledgement with `recordingId` when available. It used to return `Promise<void>`, and it now rejects while a recording is active.
+- **The start reply no longer means live is up.** Wait for `recording-live` before using the live streams.
+- **`shutdown()` waits for processing**, up to 15 minutes, and rejects if delivery fails. Pass `{ waitForProcessing: false }` to stop without waiting. Delayed retries remain recoverable.
+- **Command errors are `CaptureCommandError`** with the recorder's `code`. They used to be an `Error` whose message was a JSON string.
+- **A recorder `error` with no listener is logged** to `console.error` and no longer throws into the host app.
+- **Install.** A write error or a stalled download during `npm install` is reported as a skipped capture setup. The download stops after 60 seconds without activity.
+
+### Removed
+
+- **Unsupported discard and stale local-file fields.** See [capture migration](docs/capture-offline.md).
+
 ## [0.4.2] (2026-11-24)
 
 Matches videodb-python 0.5.4.
