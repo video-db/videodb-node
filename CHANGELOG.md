@@ -2,23 +2,30 @@
 
 ## [0.4.3] (Unreleased)
 
-- **`rtstream.startTranscript(..., { keyterms })`**: names, acronyms or terms the transcriber should recognise and spell as given. Up to 100 strings of at most 50 characters, with `modelName: 'pro'`. Matches videodb-python 0.5.5.
+Matches videodb-python 0.5.5. Capture binary 0.3.6 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
 
-- Align capture 0.3.6 preparation with Python 0.5.5; buffer managed events arriving before start replies and reject ambiguous processing targets. Document compatibility differences between SDKs.
+### Added
 
-- Enable authorized Linux deferred recording when the binary advertises `managedDeferredRecording`; retain authorization checks and delivery waiting.
+- **`rtstream.startTranscript(..., { keyterms })`**: names, acronyms or terms the transcriber should recognise and spell as given. Up to 100 strings of at most 50 characters, with `modelName: 'pro'`.
+- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.6 with verified archive checksums. SDK and binary versions are independent.
+- **Instant start.** Local recording starts at once. The `recording-live` event says when the live streams are ready, and a `LIVE_UNAVAILABLE` notice means recording continues without them.
+- **Authorized deferred capture** with `startRecording()`, including `live: false`, audio-only recording, fresh-token delivery and recovery, processing progress and partial recordings.
+- **Controls.** Window controls, and `pauseTracks()` / `resumeTracks()` by track name or channel ID.
+- **Resolution and notices.** 720p or 1080p, recording notices and `getNotices()`. Capabilities report resolutions, notices and instant start, and stay optional for older binaries.
+- **Meeting events.** Typed `meeting-detected` and `meeting-ended`, with microphone activity and the detecting app.
 
-- Expose advertised resolution, recording-notice and instant-start capabilities; keep new fields optional for older binaries.
-- Return native session start acknowledgements, including `recordingId` when available. `startSession()` now returns `Promise<CaptureSessionStarted>` instead of `Promise<void>`.
-- Accept channel IDs in pause/resume and `live: false` in authorized deferred `startRecording()`, retaining the legacy deferred-mode parameter.
+### Changed
 
-- Forward 0.3.6 `recording-live` readiness separately from instant local recording start. Surface `LIVE_UNAVAILABLE` without treating local recording as failed.
+- **`startSession()` returns `Promise<CaptureSessionStarted>`**, the recorder's start acknowledgement with `recordingId` when available. It used to return `Promise<void>`, and it now rejects while a recording is active.
+- **The start reply no longer means live is up.** Wait for `recording-live` before using the live streams.
+- **`shutdown()` waits for processing**, up to 15 minutes, and rejects if delivery fails. Pass `{ waitForProcessing: false }` to stop without waiting. Delayed retries remain recoverable.
+- **Command errors are `CaptureCommandError`** with the recorder's `code`. They used to be an `Error` whose message was a JSON string.
+- **A recorder `error` with no listener is logged** to `console.error` and no longer throws into the host app.
+- **Install.** A write error or a stalled download during `npm install` is reported as a skipped capture setup. The download stops after 60 seconds without activity.
 
-- Pin capture binary 0.3.6 for macOS 13+ (Apple Silicon and Intel) and Windows/Linux x64 (Ubuntu 22.04+, PipeWire and a ScreenCast portal), with verified archive checksums. SDK and binary versions are independent.
-- Add authorized deferred capture, audio-only recording, window controls, fresh-token delivery and recovery, processing progress and partial recordings. Shutdown waits for processing; delayed retries remain recoverable.
-- Forward typed `meeting-detected` and `meeting-ended` events, including microphone activity and the detecting app.
-- Add 720p/1080p resolution, recording notices and `getNotices()`. Preserve native storage and startup error codes.
-- Remove unsupported discard and stale local-file fields; see [capture migration](docs/capture-offline.md).
+### Removed
+
+- **Unsupported discard and stale local-file fields.** See [capture migration](docs/capture-offline.md).
 
 ## [0.4.2] (2026-11-24)
 
