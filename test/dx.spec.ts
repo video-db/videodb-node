@@ -510,6 +510,53 @@ describe('Lut source', () => {
   });
 });
 
+describe('rtstream direct alerts', () => {
+  it('sends only the options given, in snake_case', async () => {
+    const calls: [string[], unknown][] = [];
+    const http = {
+      post: (p: string[], body: unknown) => {
+        calls.push([p, body]);
+        return Promise.resolve({ data: { alertId: 'dal-1' } });
+      },
+      patch: (p: string[], body: unknown) => {
+        calls.push([p, body]);
+        return Promise.resolve({ data: {} });
+      },
+    } as unknown as HttpClient;
+    const stream = new RTStream(http, { id: 'rts-1' } as never);
+    const id = await stream.createAlert({
+      eventId: 'e1',
+      callbackUrl: 'https://example.com/cb',
+      segmentation: { type: 'time', window: '10s' },
+      sampling: { frameCount: 3 },
+      threshold: 70,
+      cooldownSeconds: 0,
+    });
+    await stream.createAlert({ eventId: 'e1', callbackUrl: 'https://x.io' });
+    await stream.disableAlert('dal-1');
+    expect(id).toBe('dal-1');
+    expect(calls[0]).toEqual([
+      ['rtstream', 'rts-1', 'alert'],
+      {
+        event_id: 'e1',
+        callback_url: 'https://example.com/cb',
+        segmentation: { type: 'time', window: '10s' },
+        sampling: { frame_count: 3 },
+        threshold: 70,
+        cooldown_seconds: 0,
+      },
+    ]);
+    expect(calls[1][1]).toEqual({
+      event_id: 'e1',
+      callback_url: 'https://x.io',
+    });
+    expect(calls[2]).toEqual([
+      ['rtstream', 'rts-1', 'alert', 'dal-1', 'status'],
+      { action: 'disable' },
+    ]);
+  });
+});
+
 describe('rtstream transcript language', () => {
   it('sends language_code only when a language is given', async () => {
     const bodies: unknown[] = [];
