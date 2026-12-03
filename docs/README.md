@@ -94,7 +94,7 @@ npm install videodb
 
 #### Creating a Connection
 
-Get an API key from the [VideoDB console](https://console.videodb.io). Free for first 50 uploads (No credit card required).
+Get an API key from the [VideoDB console](https://console.videodb.io). Free to start, see [Pricing](https://videodb.io/pricing).
 
 ```ts
 import { connect } from 'videodb';
