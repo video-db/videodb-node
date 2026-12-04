@@ -14,6 +14,8 @@ import { HeyGenConfig } from '@/types/generation';
 import { PollSchedule } from '@/utils/poll';
 import { Lut } from '@/core/editor';
 import { RTStream } from '@/core/rtstream';
+import { WebSocketConnection } from '@/core/websocket';
+import { WebSocketServer } from 'ws';
 import {
   AuthenticationError,
   InvalidRequestError,
@@ -651,5 +653,64 @@ describe('rtstream transcript language', () => {
       engine: 'assemblyai',
       language_code: 'es',
     });
+  });
+});
+
+describe('websocket receive', () => {
+  // Each wait used to add a 'close' listener that stayed until the socket
+  // closed, so a long call hit MaxListenersExceededWarning.
+  const serve = (messages: number) => {
+    const wss = new WebSocketServer({ port: 0 });
+    wss.on('connection', sock => {
+      sock.send(JSON.stringify({ connection_id: 'conn-1' }));
+      if (messages === 0) return;
+      let n = 0;
+      const timer = setInterval(() => {
+        sock.send(JSON.stringify({ channel: 'transcript', n: ++n }));
+        if (n === messages) clearInterval(timer);
+      }, 2);
+    });
+    const { port } = wss.address() as { port: number };
+    return { wss, url: `ws://127.0.0.1:${port}` };
+  };
+  const closeListeners = (ws: WebSocketConnection) =>
+    (
+      ws as unknown as { _connection: { listenerCount(e: string): number } }
+    )._connection.listenerCount('close');
+
+  it.each(['receive', 'stream'] as const)(
+    '%s keeps one close listener over many messages',
+    async method => {
+      const { wss, url } = serve(30);
+      const ws = await new WebSocketConnection(url).connect();
+      const warn = jest.spyOn(process, 'emitWarning');
+      try {
+        let got = 0;
+        const iter =
+          method === 'receive'
+            ? ws.receive()
+            : ws.stream({ channel: 'transcript' });
+        for await (const _ of iter) if (++got === 30) break;
+        expect(got).toBe(30);
+        expect(closeListeners(ws)).toBe(1);
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+        await ws.close();
+        await new Promise(resolve => wss.close(resolve));
+      }
+    }
+  );
+
+  it('ends when the socket closes', async () => {
+    const { wss, url } = serve(0);
+    const ws = await new WebSocketConnection(url).connect();
+    const done = (async () => {
+      for await (const _ of ws.receive());
+      return 'ended';
+    })();
+    for (const client of wss.clients) client.close();
+    await expect(done).resolves.toBe('ended');
+    await new Promise(resolve => wss.close(resolve));
   });
 });
