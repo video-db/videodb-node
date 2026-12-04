@@ -5,6 +5,8 @@ import type {
   RTStreamShotBase,
   RTStreamSearchConfig,
   RTStreamTranscript,
+  RTStreamDirectAlert,
+  RTStreamDirectAlertConfig,
   RTStreamTranscriptOptions,
 } from '@/interfaces/core';
 import type {
@@ -1260,6 +1262,8 @@ export class RTStream {
    * @param options.speakerLabels - Label who speaks on each transcript record and word.
    *   With "standard", supported for en, es, fr, de, pt, it or no language.
    * @param options.maxSpeakers - Upper bound on distinct speakers, 1-10. Requires `speakerLabels: true`.
+   * @param options.keyterms - Names, acronyms or terms to recognise and spell as given: up to 100
+   *   strings of at most 50 characters. Requires `modelName: 'pro'`.
    * @returns Transcription status with start time
    * @throws VideodbError if `language` and `options.languageCode` are both given and differ
    *
@@ -1292,6 +1296,7 @@ export class RTStream {
     if (options.speakerLabels != null)
       data.speaker_labels = options.speakerLabels;
     if (options.maxSpeakers != null) data.max_speakers = options.maxSpeakers;
+    if (options.keyterms?.length) data.keyterms = options.keyterms;
 
     const res = await this.#vhttp.post<Record<string, unknown>, typeof data>(
       [ApiPath.rtstream, this.id, ApiPath.transcription],
@@ -1465,6 +1470,92 @@ export class RTStream {
       item.rtstreamId = item.rtstreamId ?? this.id;
       return new RTStreamIndex(this.#vhttp, item);
     });
+  };
+
+  /**
+   * Create a direct alert on the stream. It checks one event on the stream's
+   * frames every window, with no understanding or index. Write the event prompt
+   * as a condition that is true or false, e.g. "A person is visible in the doorway".
+   * Deduplicate deliveries on `notification_id`.
+   * @param config - Alert configuration
+   * @returns Alert ID
+   */
+  public createAlert = async (
+    config: RTStreamDirectAlertConfig
+  ): Promise<string | null> => {
+    const data: Record<string, unknown> = {
+      event_id: config.eventId,
+      callback_url: config.callbackUrl,
+    };
+    if (config.wsConnectionId) data.ws_connection_id = config.wsConnectionId;
+    if (config.segmentation) data.segmentation = config.segmentation;
+    if (config.sampling?.frameCount !== undefined)
+      data.sampling = { frame_count: config.sampling.frameCount };
+    if (config.threshold !== undefined) data.threshold = config.threshold;
+    if (config.cooldownSeconds !== undefined)
+      data.cooldown_seconds = config.cooldownSeconds;
+    if (config.profile !== undefined) data.profile = config.profile;
+
+    const res = await this.#vhttp.post<{ alertId: string }, typeof data>(
+      [ApiPath.rtstream, this.id, ApiPath.alert],
+      data
+    );
+    return res.data?.alertId || null;
+  };
+
+  /**
+   * List the direct alerts on the stream, without health.
+   * @returns List of alerts
+   */
+  public listAlerts = async (): Promise<RTStreamDirectAlert[]> => {
+    const res = await this.#vhttp.get<{ alerts: RTStreamDirectAlert[] }>([
+      ApiPath.rtstream,
+      this.id,
+      ApiPath.alert,
+    ]);
+    return res.data?.alerts || [];
+  };
+
+  /**
+   * Get one direct alert with its health.
+   * @param alertId - ID of the alert
+   * @returns The alert
+   */
+  public getAlert = async (
+    alertId: string
+  ): Promise<RTStreamDirectAlert | null> => {
+    if (!alertId) {
+      throw new VideodbError('alert_id is required');
+    }
+    const res = await this.#vhttp.get<RTStreamDirectAlert>([
+      ApiPath.rtstream,
+      this.id,
+      ApiPath.alert,
+      alertId,
+    ]);
+    return res.data || null;
+  };
+
+  /**
+   * Enable a direct alert on the stream.
+   * @param alertId - ID of the alert
+   */
+  public enableAlert = async (alertId: string): Promise<void> => {
+    await this.#vhttp.patch(
+      [ApiPath.rtstream, this.id, ApiPath.alert, alertId, ApiPath.status],
+      { action: 'enable' }
+    );
+  };
+
+  /**
+   * Disable a direct alert on the stream.
+   * @param alertId - ID of the alert
+   */
+  public disableAlert = async (alertId: string): Promise<void> => {
+    await this.#vhttp.patch(
+      [ApiPath.rtstream, this.id, ApiPath.alert, alertId, ApiPath.status],
+      { action: 'disable' }
+    );
   };
 
   /**
