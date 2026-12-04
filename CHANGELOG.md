@@ -24,6 +24,7 @@ Matches videodb-python 0.5.5. Capture binary 0.3.6 on macOS, Windows and Linux, 
 - **A recorder `error` with no listener is logged** to `console.error` and no longer throws into the host app.
 - **Install.** A write error or a stalled download during `npm install` is reported as a skipped capture setup. The download stops after 60 seconds without activity.
 - **Dependencies.** Minimum versions are raised to patched releases: `axios` 1.20.0, `tar` 7.5.21, `ws` 8.21.0 and `form-data` 4.0.6. `uuid` is no longer a dependency; IDs come from Node's `crypto.randomUUID()`.
+- **WebSocket listener leak fixed.** `ws.receive()` and `ws.stream()` added a `close` listener for every message they waited on and kept it until the socket closed. A long call ended in `MaxListenersExceededWarning` and growing memory. Each wait now removes its listener when a message arrives.
 
 ### Removed
 
