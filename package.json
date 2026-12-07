@@ -44,18 +44,18 @@
   },
   "binaryConfig": {
     "baseUrl": "https://artifacts.videodb.io/capture",
-    "version": "0.3.6",
+    "version": "0.3.7",
     "platformVersions": {
-      "darwin-arm64": "0.3.6",
-      "darwin-x64": "0.3.6",
-      "win32-x64": "0.3.6",
-      "linux-x64": "0.3.6"
+      "darwin-arm64": "0.3.7",
+      "darwin-x64": "0.3.7",
+      "win32-x64": "0.3.7",
+      "linux-x64": "0.3.7"
     },
     "checksums": {
-      "darwin-arm64": "b884ed61b614d42e7cea05578bd789fa718ca60bcfc5ff721482e6e1253a0300",
-      "darwin-x64": "7532e09ca586a6b4e56b76956e4eda9da64f7681cb234d1985a7c98aaf57cbcd",
-      "win32-x64": "eb82764bb6ba403cb5f0a3dbfe58263575f0ef07bd92b19e06d75c25e630a388",
-      "linux-x64": "08ba4f62a2e1c138b7de7cbf5bc563636b71a70052ee741870345ec169e1ceb1"
+      "darwin-arm64": "8afd91b2e74d2c877ae9a275737b3ab88a800f9a15b710d9e4c434eaedc654da",
+      "darwin-x64": "8afd91b2e74d2c877ae9a275737b3ab88a800f9a15b710d9e4c434eaedc654da",
+      "win32-x64": "120e8c823910ba34eb1f1b74fa761d48bffb0b9ed873015db76cc246124ea806",
+      "linux-x64": "7840e5aab70d1021c3e4bef711293340f8d71487f530fb620c7d2ef2c886762c"
     }
   },
   "repository": {

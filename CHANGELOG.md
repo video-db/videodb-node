@@ -2,13 +2,15 @@
 
 ## [0.4.3] (Unreleased)
 
-Matches videodb-python 0.5.5. Capture binary 0.3.6 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
+Matches videodb-python 0.5.5. Capture binary 0.3.7 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
 
 ### Added
 
+- **Capture client identity.** Pass `clientName: "call-md"` to `CaptureClient` to identify the host application in recorder 0.3.7 requests. Omit it to keep the recorder default identity.
+
 - **Direct alerts on a stream**: `rtstream.createAlert({ eventId, callbackUrl, segmentation, sampling, threshold, cooldownSeconds })`, `listAlerts()`, `getAlert(alertId)`, `enableAlert(alertId)` and `disableAlert(alertId)`. A direct alert checks one event on the stream's frames every window, with no understanding or index. `getAlert()` returns `status`, `runtimeStatus` and `health`. Same as videodb-python's `RTStream.create_alert()` and friends. Index alerts are unchanged.
 - **`rtstream.startTranscript(..., { keyterms })`**: names, acronyms or terms the transcriber should recognise and spell as given. Up to 100 strings of at most 50 characters, with `modelName: 'pro'`.
-- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.6 with verified archive checksums. SDK and binary versions are independent.
+- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.7 with verified archive checksums. SDK and binary versions are independent.
 - **Instant start.** Local recording starts at once. The `recording-live` event says when the live streams are ready, and a `LIVE_UNAVAILABLE` notice means recording continues without them.
 - **Authorized deferred capture** with `startRecording()`, including `live: false`, audio-only recording, fresh-token delivery and recovery, processing progress and partial recordings.
 - **Controls.** Window controls, and `pauseTracks()` / `resumeTracks()` by track name or channel ID.

@@ -211,6 +211,9 @@ export interface CaptureSessionStarted {
 
 /** CaptureClient constructor options. */
 export interface CaptureClientOptions {
+  /** Application name sent to VideoDB by recorder 0.3.7+ (e.g. "call-md").
+   * Omit to use the recorder default identity. */
+  clientName?: string;
   /** Request fresh tokens automatically for native recording-token-needed events. */
   getRecorderToken?: RecorderTokenProvider;
   /** Maximum automatic token requests before delivery progress (default 3 for managed jobs).

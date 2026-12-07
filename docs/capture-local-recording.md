@@ -1,6 +1,6 @@
 # Local recording, tokens, and recovery
 
-Node `release-0.4.3` uses binary 0.3.6 on macOS, Windows and Linux for the live + local recording lifecycle through `videodb/capture`. For deferred recording without RTStreams, use the [migration guide](capture-offline.md).
+Node `release-0.4.3` uses binary 0.3.7 on macOS, Windows and Linux for the live + local recording lifecycle through `videodb/capture`. For deferred recording without RTStreams, use the [migration guide](capture-offline.md).
 
 - `listLocalRecordings(): Promise<LocalRecording[]>` returns durable jobs for the configured API environment, including their `recordingId`, `sessionId`, `stage`, duration, partial status, and result. It does not itself relay jobs. Initialization can emit token requests for retained jobs, invoking a configured provider.
 - `relayRecording({ recordingId, uploadToken })` resolves with `{ recordingId, status: 'accepted' }`. Acceptance is not upload or ingestion completion.
@@ -8,6 +8,10 @@ Node `release-0.4.3` uses binary 0.3.6 on macOS, Windows and Linux for the live 
 - `shutdown()` stops active capture, waits for tracked local processing, then shuts down the process. On terminal processing failure/timeout it rejects and leaves the recorder running. Delayed retries remain available for recovery instead of blocking shutdown. `shutdown({ waitForProcessing: false })` explicitly suspends pending work for later recovery. Do not treat `stopSession()` or `recording-complete` as ingestion completion.
 
 The client forwards `recording-notice`, `processing-progress`, `local-recording-ready`, `recording-token-needed`, `processing-complete`, `local-recording-failed`, and `recording-relay-failed`. It emits `recording-token-error` when automatic token acquisition/submission fails. Native `recording-started` and `recording-complete` also retain the SDK's `recording:started` / `recording:stopped` aliases.
+
+## Application identity
+
+Pass `clientName: "call-md"` when constructing Call.md's `CaptureClient`. The SDK forwards it to recorder initialization, including after restart. Omit it to use the recorder default identity. Recorder 0.3.7 sends this name only on VideoDB API requests, never storage uploads.
 
 ## Fresh tokens
 
