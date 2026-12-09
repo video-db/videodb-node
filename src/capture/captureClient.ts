@@ -1072,9 +1072,15 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       Record<string, unknown>
     >('requestPermission', { permission: kind });
 
-    // Handle both response shapes from the binary
+    // The recorder replies { requested: true } whether the user allowed or
+    // refused, so read the real outcome from its status check.
     if (result.requested === true) {
-      return PermissionStatus.granted;
+      const status: string = await this.getPermissionStatus(kind);
+      return status === PermissionStatus.granted ||
+        status === PermissionStatus.denied ||
+        status === PermissionStatus.restricted
+        ? (status as PermissionStatusValue)
+        : PermissionStatus.undetermined;
     }
 
     const status =
