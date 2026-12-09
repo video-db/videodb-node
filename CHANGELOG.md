@@ -2,7 +2,7 @@
 
 ## [0.4.3] (Unreleased)
 
-Matches videodb-python 0.5.5. Capture binary 0.3.7 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
+Matches videodb-python 0.5.5. Capture binary 0.3.8 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
 
 ### Added
 
@@ -10,7 +10,7 @@ Matches videodb-python 0.5.5. Capture binary 0.3.7 on macOS, Windows and Linux, 
 
 - **Direct alerts on a stream**: `rtstream.createAlert({ eventId, callbackUrl, segmentation, sampling, threshold, cooldownSeconds })`, `listAlerts()`, `getAlert(alertId)`, `enableAlert(alertId)` and `disableAlert(alertId)`. A direct alert checks one event on the stream's frames every window, with no understanding or index. `getAlert()` returns `status`, `runtimeStatus` and `health`. Same as videodb-python's `RTStream.create_alert()` and friends. Index alerts are unchanged.
 - **`rtstream.startTranscript(..., { keyterms })`**: names, acronyms or terms the transcriber should recognise and spell as given. Up to 100 strings of at most 50 characters, with `modelName: 'pro'`.
-- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.7 with verified archive checksums. SDK and binary versions are independent.
+- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.8 with verified archive checksums. SDK and binary versions are independent.
 - **Instant start.** Local recording starts at once. The `recording-live` event says when the live streams are ready, and a `LIVE_UNAVAILABLE` notice means recording continues without them.
 - **Authorized deferred capture** with `startRecording()`, including `live: false`, audio-only recording, fresh-token delivery and recovery, processing progress and partial recordings.
 - **Controls.** Window controls, and `pauseTracks()` / `resumeTracks()` by track name or channel ID.
@@ -18,6 +18,8 @@ Matches videodb-python 0.5.5. Capture binary 0.3.7 on macOS, Windows and Linux, 
 - **Meeting events.** Typed `meeting-detected` and `meeting-ended`, with microphone activity and the detecting app.
 
 ### Changed
+
+- **Microphone-only permissions.** Recorder 0.3.8 no longer requires Screen Recording on macOS or a saved screen-share grant on Linux for microphone-only recording. macOS system audio still requires Screen Recording; microphone-only recording without it has no echo cancellation. Windows behavior is unchanged.
 
 - **`startSession()` returns `Promise<CaptureSessionStarted>`**, the recorder's start acknowledgement with `recordingId` when available. It used to return `Promise<void>`, and it now rejects while a recording is active.
 - **The start reply no longer means live is up.** Wait for `recording-live` before using the live streams.
