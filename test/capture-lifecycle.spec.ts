@@ -421,3 +421,47 @@ test('a native error with no listener does not throw into the host', () => {
     log.mockRestore();
   }
 });
+
+test.each(['call-md', undefined])(
+  'preserves optional client identity %s across reinitialization',
+  async clientName => {
+    const client = new CaptureClient({ clientName });
+    const manager = (BinaryManager as unknown as jest.Mock).mock.results.at(
+      -1
+    ).value;
+    await client.listLocalRecordings();
+    await client.shutdown({ waitForProcessing: false });
+    await client.listLocalRecordings();
+    expect(manager.start).toHaveBeenCalledTimes(2);
+    for (const [config] of manager.start.mock.calls) {
+      if (clientName === undefined)
+        expect(config).not.toHaveProperty('clientName');
+      else expect(config.clientName).toBe('call-md');
+    }
+    await client.shutdown({ waitForProcessing: false });
+  }
+);
+
+test('requestPermission reports the recorder status, not the request acknowledgement', async () => {
+  // The recorder answers every request with { requested: true }, even a refusal.
+  for (const [native, expected] of [
+    ['denied', 'denied'],
+    ['granted', 'granted'],
+    ['notDetermined', 'undetermined'],
+  ]) {
+    const { client, manager } = setup();
+    manager.sendCommand.mockImplementation(async (command: string) =>
+      command === 'requestPermission'
+        ? { requested: true }
+        : command === 'getPermissionStatus'
+          ? { status: native }
+          : {}
+    );
+    await expect(client.requestPermission('microphone')).resolves.toBe(
+      expected
+    );
+    expect(manager.sendCommand).toHaveBeenCalledWith('getPermissionStatus', {
+      permission: 'microphone',
+    });
+  }
+});

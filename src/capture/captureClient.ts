@@ -77,6 +77,7 @@ class DeliveryRetryingError extends Error {}
  */
 export class CaptureClient extends EventEmitter implements ChannelClient {
   private sessionToken?: string;
+  private clientName?: string;
   private apiUrl: string;
   private binaryManager: BinaryManager;
   private isInitialized: boolean = false;
@@ -142,6 +143,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   constructor(options: CaptureClientOptions = {}) {
     super();
     this.sessionToken = options.sessionToken;
+    this.clientName = options.clientName;
     this.tokenProvider = options.getRecorderToken;
     this.maxTokenRefreshAttempts = options.maxTokenRefreshAttempts ?? 3;
     if (
@@ -368,6 +370,9 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
         .start({
           ...(this.sessionToken ? { sessionToken: this.sessionToken } : {}),
           apiUrl: this.apiUrl,
+          ...(this.clientName !== undefined
+            ? { clientName: this.clientName }
+            : {}),
         })
         .then(() => {
           this.isInitialized = true;
@@ -1067,9 +1072,15 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       Record<string, unknown>
     >('requestPermission', { permission: kind });
 
-    // Handle both response shapes from the binary
+    // The recorder replies { requested: true } whether the user allowed or
+    // refused, so read the real outcome from its status check.
     if (result.requested === true) {
-      return PermissionStatus.granted;
+      const status: string = await this.getPermissionStatus(kind);
+      return status === PermissionStatus.granted ||
+        status === PermissionStatus.denied ||
+        status === PermissionStatus.restricted
+        ? (status as PermissionStatusValue)
+        : PermissionStatus.undetermined;
     }
 
     const status =

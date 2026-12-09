@@ -6,10 +6,10 @@ const { binaryConfig } = require('../package.json');
 
 describe('capture binary version selection', () => {
   it.each([
-    ['darwin', 'arm64', '0.3.6'],
-    ['darwin', 'x64', '0.3.6'],
-    ['win32', 'x64', '0.3.6'],
-    ['linux', 'x64', '0.3.6'],
+    ['darwin', 'arm64', '0.3.8'],
+    ['darwin', 'x64', '0.3.8'],
+    ['win32', 'x64', '0.3.8'],
+    ['linux', 'x64', '0.3.8'],
   ] as const)(
     'selects %s-%s version %s in both installers',
     (platform, arch, version) => {
