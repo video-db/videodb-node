@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.4.3] (Unreleased)
+
+Matches videodb-python 0.5.5. Capture binary 0.3.8 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
+
+### Added
+
+- **Capture client identity.** Pass `clientName: "call-md"` to `CaptureClient` to identify the host application in recorder 0.3.7 requests. Omit it to keep the recorder default identity.
+
+- **Direct alerts on a stream**: `rtstream.createAlert({ eventId, callbackUrl, segmentation, sampling, threshold, cooldownSeconds })`, `listAlerts()`, `getAlert(alertId)`, `enableAlert(alertId)` and `disableAlert(alertId)`. A direct alert checks one event on the stream's frames every window, with no understanding or index. `getAlert()` returns `status`, `runtimeStatus` and `health`. Same as videodb-python's `RTStream.create_alert()` and friends. Index alerts are unchanged.
+- **`rtstream.startTranscript(..., { keyterms })`**: names, acronyms or terms the transcriber should recognise and spell as given. Up to 100 strings of at most 50 characters, with `modelName: 'pro'`.
+- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.8 with verified archive checksums. SDK and binary versions are independent.
+- **Instant start.** Local recording starts at once. The `recording-live` event says when the live streams are ready, and a `LIVE_UNAVAILABLE` notice means recording continues without them.
+- **Authorized deferred capture** with `startRecording()`, including `live: false`, audio-only recording, fresh-token delivery and recovery, processing progress and partial recordings.
+- **Controls.** Window controls, and `pauseTracks()` / `resumeTracks()` by track name or channel ID.
+- **Resolution and notices.** 720p or 1080p, recording notices and `getNotices()`. Capabilities report resolutions, notices and instant start, and stay optional for older binaries.
+- **Meeting events.** Typed `meeting-detected` and `meeting-ended`, with microphone activity and the detecting app.
+
+### Changed
+
+- **Microphone-only permissions.** Recorder 0.3.8 no longer requires Screen Recording on macOS or a saved screen-share grant on Linux for microphone-only recording. macOS system audio still requires Screen Recording; microphone-only recording without it has no echo cancellation. Windows behavior is unchanged.
+
+- **`startSession()` returns `Promise<CaptureSessionStarted>`**, the recorder's start acknowledgement with `recordingId` when available. It used to return `Promise<void>`, and it now rejects while a recording is active.
+- **The start reply no longer means live is up.** Wait for `recording-live` before using the live streams.
+- **`shutdown()` waits for processing**, up to 15 minutes, and rejects if delivery fails. Pass `{ waitForProcessing: false }` to stop without waiting. Delayed retries remain recoverable.
+- **Command errors are `CaptureCommandError`** with the recorder's `code`. They used to be an `Error` whose message was a JSON string.
+- **A recorder `error` with no listener is logged** to `console.error` and no longer throws into the host app.
+- **Install.** A write error or a stalled download during `npm install` is reported as a skipped capture setup. The download stops after 60 seconds without activity.
+- **Dependencies.** Minimum versions are raised to patched releases: `axios` 1.20.0, `tar` 7.5.21, `ws` 8.21.0 and `form-data` 4.0.6. `uuid` is no longer a dependency; IDs come from Node's `crypto.randomUUID()`.
+- **WebSocket listener leak fixed.** `ws.receive()` and `ws.stream()` added a `close` listener for every message they waited on and kept it until the socket closed. A long call ended in `MaxListenersExceededWarning` and growing memory. Each wait now removes its listener when a message arrives.
+- **`requestPermission()` reports the real outcome.** It returned `'granted'` whenever the recorder acknowledged the request, including when the user refused. It now returns the recorder's status: `'granted'`, `'denied'`, `'restricted'` or `'undetermined'`.
+
+### Removed
+
+- **Unsupported discard and stale local-file fields.** See [capture migration](docs/capture-offline.md).
+
 ## [0.4.2] (2026-11-24)
 
 Matches videodb-python 0.5.4.
