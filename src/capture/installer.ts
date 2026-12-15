@@ -12,7 +12,7 @@ const MACOS_APP_BUNDLE = 'VideoDBCapture.app';
 const SUPPORTED_PLATFORMS: Record<string, string[]> = {
   darwin: ['x64', 'arm64'],
   win32: ['x64'],
-  // linux: ['x64', 'arm64'], // Linux support can be added later
+  linux: ['x64'],
 };
 
 /**
@@ -37,14 +37,22 @@ export class RecorderInstaller {
     // Default binary config - can be overridden or loaded from package.json
     this.binaryConfig = binaryConfig || {
       baseUrl: 'https://artifacts.videodb.io/capture',
-      version: '0.3.1',
+      version: '0.3.8',
+      platformVersions: {
+        'darwin-arm64': '0.3.8',
+        'darwin-x64': '0.3.8',
+        'win32-x64': '0.3.8',
+        'linux-x64': '0.3.8',
+      },
       checksums: {
-        'darwin-x64':
-          '8b456607ba3628092081d92c1a22fcf4e8156f4e83b2d3d119bf0244eaa870b2',
         'darwin-arm64':
-          'cefc35883acd53f63dc50f8deb186ea0a8e17c65e646af8e81a309251a220b9d',
+          'e31d054f46652dd04f88241e6eeba50e6b7e4947eac3514273c19e161238927c',
+        'darwin-x64':
+          'a89a42825951596c06c35d207193f5f1949ed5701e1820c34ce66e7e5dd2b7ea',
         'win32-x64':
-          'e388639c15ab35ac32179d3fc05a363f0f71d4d90265c6b48fb1af56ecae7736',
+          '2c4f66d2b5c4d64f6ea8aebe6153678665b55e19425d17670917eeed3d8f9270',
+        'linux-x64':
+          '23c053f91431dea4c950a0d44dee437d54d8f7d61df8cf17aa8606f5ba36b721',
       },
     };
 
@@ -76,7 +84,9 @@ export class RecorderInstaller {
    */
   public getDownloadUrl(): string {
     const { platformKey } = this.getPlatformInfo();
-    const { baseUrl, version } = this.binaryConfig;
+    const { baseUrl, platformVersions } = this.binaryConfig;
+    const version =
+      platformVersions?.[platformKey] ?? this.binaryConfig.version;
     return `${baseUrl}/v${version}/capture-${platformKey}.tar.gz`;
   }
 
@@ -122,7 +132,25 @@ export class RecorderInstaller {
    */
   public isInstalled(): boolean {
     const binaryPath = this.getBinaryPath();
-    return fs.existsSync(binaryPath);
+    if (!fs.existsSync(binaryPath)) return false;
+    try {
+      const marker = JSON.parse(
+        fs.readFileSync(this.getArtifactMarkerPath(), 'utf8')
+      ) as { url?: string; checksum?: string };
+      return (
+        marker.url === this.getDownloadUrl() &&
+        marker.checksum === this.getExpectedChecksum()
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private getArtifactMarkerPath(): string {
+    const dir = this.getBinaryPath().includes('app.asar.unpacked')
+      ? this.binDir.replace('app.asar', 'app.asar.unpacked')
+      : this.binDir;
+    return path.join(dir, '.artifact.json');
   }
 
   /**
@@ -197,6 +225,10 @@ export class RecorderInstaller {
         file.close();
         fs.unlinkSync(destPath);
         reject(err);
+      });
+
+      request.setTimeout(60_000, () => {
+        request.destroy(new Error('Download timed out'));
       });
 
       file.on('error', err => {
@@ -315,6 +347,17 @@ export class RecorderInstaller {
             );
           }
         }
+      }
+
+      // Mark only a checksum-verified artifact as current; mere file existence can be stale.
+      if (!skipChecksum && this.getExpectedChecksum()) {
+        fs.writeFileSync(
+          this.getArtifactMarkerPath(),
+          JSON.stringify({
+            url: this.getDownloadUrl(),
+            checksum: this.getExpectedChecksum(),
+          })
+        );
       }
 
       // Clean up archive

@@ -41,7 +41,7 @@ export class WebSocketConnection {
   private _closeHandlers: Array<() => void> = [];
   private _errorHandlers: Array<(error: Error) => void> = [];
   private _messageQueue: WebSocketMessage[] = [];
-  private _resolvers: Array<(value: WebSocketMessage) => void> = [];
+  private _resolvers: Array<(value: WebSocketMessage | null) => void> = [];
 
   constructor(url: string) {
     this.url = url;
@@ -208,15 +208,20 @@ export class WebSocketConnection {
           return;
         }
 
+        // Drop the close listener once a message arrives, or one piles up per message.
+        const settle = (value: WebSocketMessage | null) => {
+          currentConnection.off('close', closeHandler);
+          resolve(value);
+        };
         const closeHandler = () => {
-          const idx = this._resolvers.indexOf(resolve);
+          const idx = this._resolvers.indexOf(settle);
           if (idx !== -1) {
             this._resolvers.splice(idx, 1);
             resolve(null);
           }
         };
         currentConnection.once('close', closeHandler);
-        this._resolvers.push(resolve);
+        this._resolvers.push(settle);
       });
 
       if (message === null) {
@@ -311,15 +316,19 @@ export class WebSocketConnection {
             return;
           }
 
+          const settle = (value: WebSocketMessage | null) => {
+            currentConnection.off('close', closeHandler);
+            resolve(value);
+          };
           const closeHandler = () => {
-            const idx = filteredResolvers.indexOf(resolve);
+            const idx = filteredResolvers.indexOf(settle);
             if (idx !== -1) {
               filteredResolvers.splice(idx, 1);
               resolve(null);
             }
           };
           currentConnection.once('close', closeHandler);
-          filteredResolvers.push(resolve);
+          filteredResolvers.push(settle);
         });
 
         if (message === null) {

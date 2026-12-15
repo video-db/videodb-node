@@ -1,6 +1,6 @@
 {
   "name": "videodb",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "A NodeJS wrapper for VideoDB's API written in TypeScript",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -37,15 +37,25 @@
     "docs:html": "rm -rf ./docs-html && typedoc --tsconfig tsconfig.build.json --out docs-html --entryPoints ./src/ --entryPointStrategy expand --excludePrivate",
     "docs:serve": "npm run docs:html && npx serve docs-html",
     "prepublishOnly": "npm run build",
-    "typecheck:tests": "tsc -p tsconfig.typetests.json"
+    "typecheck:tests": "tsc -p tsconfig.typetests.json",
+    "test:capture:dev": "npm run build && node test/capture-dev.cjs --record",
+    "test:capture:offline": "npm run build && node test/capture-offline.cjs --record",
+    "test:capture:managed": "npm run build && node test/capture-managed.cjs --record"
   },
   "binaryConfig": {
     "baseUrl": "https://artifacts.videodb.io/capture",
-    "version": "0.3.1",
+    "version": "0.3.8",
+    "platformVersions": {
+      "darwin-arm64": "0.3.8",
+      "darwin-x64": "0.3.8",
+      "win32-x64": "0.3.8",
+      "linux-x64": "0.3.8"
+    },
     "checksums": {
-      "darwin-arm64": "cefc35883acd53f63dc50f8deb186ea0a8e17c65e646af8e81a309251a220b9d",
-      "darwin-x64": "8b456607ba3628092081d92c1a22fcf4e8156f4e83b2d3d119bf0244eaa870b2",
-      "win32-x64": "e388639c15ab35ac32179d3fc05a363f0f71d4d90265c6b48fb1af56ecae7736"
+      "darwin-arm64": "e31d054f46652dd04f88241e6eeba50e6b7e4947eac3514273c19e161238927c",
+      "darwin-x64": "a89a42825951596c06c35d207193f5f1949ed5701e1820c34ce66e7e5dd2b7ea",
+      "win32-x64": "2c4f66d2b5c4d64f6ea8aebe6153678665b55e19425d17670917eeed3d8f9270",
+      "linux-x64": "23c053f91431dea4c950a0d44dee437d54d8f7d61df8cf17aa8606f5ba36b721"
     }
   },
   "repository": {
@@ -73,7 +83,6 @@
     "@types/jest": "^29.5.11",
     "@types/lodash": "^4.14.202",
     "@types/node": "^20.10.3",
-    "@types/uuid": "^9.0.8",
     "@types/ws": "^8.18.1",
     "@typescript-eslint/eslint-plugin": "^8.58.1",
     "@typescript-eslint/parser": "^8.58.1",
@@ -94,12 +103,11 @@
     "typescript": "^5.3.2"
   },
   "dependencies": {
-    "axios": "^1.15.0",
-    "form-data": "^4.0.0",
+    "axios": "^1.20.0",
+    "form-data": "^4.0.6",
     "lodash": "^4.17.21",
-    "tar": "^7.4.3",
-    "uuid": "^9.0.1",
-    "ws": "^8.19.0"
+    "tar": "^7.5.21",
+    "ws": "^8.21.0"
   },
   "browser": {
     "./dist/utils/openBrowser.js": "./dist/utils/openBrowser.browser.js"
