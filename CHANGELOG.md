@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.4.3] (Unreleased)
+## [0.4.3] (2026-12-15)
 
 Matches videodb-python 0.5.5. Capture binary 0.3.8 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
 
