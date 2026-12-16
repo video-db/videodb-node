@@ -308,3 +308,5 @@ export {
   type CaptureClientOptions,
   type TrackTypeValue,
 } from './capture';
+
+export type { AudioTrackActivity, AudioActivity, MicHolders } from './capture';

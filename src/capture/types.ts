@@ -502,3 +502,23 @@ export interface RecordingNotice {
 export interface RecordingNotices {
   notices: RecordingNotice[];
 }
+
+/** Quiet durations are unavailable while a recorded track is paused. */
+export type AudioTrackActivity =
+  | { quietSignalSeconds: number; quietSoundSeconds: number; paused: false }
+  | { quietSignalSeconds: null; quietSoundSeconds: null; paused: true };
+
+export interface AudioActivity {
+  recording: boolean;
+  mic: AudioTrackActivity | null;
+  systemAudio: AudioTrackActivity | null;
+}
+
+export interface MicHolders {
+  observedAt: string | null;
+  available: boolean;
+  mic: { apps: string[] };
+  camera: { inUse: boolean | null; apps: string[] };
+  /** Native limitation codes, including unknown future values. */
+  limits: string[];
+}

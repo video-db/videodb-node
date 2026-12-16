@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { BinaryManager, CaptureCommandError } from './binaryManager';
 import type {
+  AudioActivity,
+  MicHolders,
   AvailableWindows,
   RecordingNotices,
   StartRecordingOptions,
@@ -1033,6 +1035,20 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       this.processing.on('exit', exited);
       check();
     });
+  }
+
+  /** Read audio activity without initializing the recorder or starting capture. */
+  public async getAudioActivity(): Promise<AudioActivity> {
+    if (this.suspending) throw new Error('CaptureClient is suspending');
+    await this.binaryManager.start({}, false);
+    return this.binaryManager.sendCommand<AudioActivity>('getAudioActivity');
+  }
+
+  /** Read holders; the first call opts in to native collection and warms up. */
+  public async getMicHolders(): Promise<MicHolders> {
+    if (this.suspending) throw new Error('CaptureClient is suspending');
+    await this.binaryManager.start({}, false);
+    return this.binaryManager.sendCommand<MicHolders>('getMicHolders');
   }
 
   /** Read current OS permission without opening the permission dialog. */

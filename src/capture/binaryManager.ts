@@ -56,6 +56,9 @@ export class BinaryManager extends EventEmitter {
   private stopping = false;
   private startupError: CaptureCommandError | null = null;
   public capabilities: Partial<RecorderCapabilities> = {};
+  private initialized = false;
+  private initializeOnRestart = true;
+  private startup?: Promise<void>;
   private initConfig: Record<string, unknown> = {};
 
   constructor(options: { dev?: boolean; restartOnError?: boolean } = {}) {
@@ -192,16 +195,49 @@ export class BinaryManager extends EventEmitter {
   /**
    * Start the binary process
    */
-  public async start(config: Record<string, unknown> = {}): Promise<void> {
+  public start(
+    config: Record<string, unknown> = {},
+    initialize = true
+  ): Promise<void> {
+    const startup = (this.startup ?? Promise.resolve()).then(() =>
+      this.startInternal(config, initialize)
+    );
+    const settled: Promise<void> = startup
+      .catch(() => {})
+      .finally(() => {
+        if (this.startup === settled) this.startup = undefined;
+      });
+    this.startup = settled;
+    return startup;
+  }
+
+  private async initialize(config: Record<string, unknown>): Promise<void> {
+    if (this.initialized) return;
+    this.initConfig = config;
+    this.initializeOnRestart = true;
+    const result = await this.sendCommand<{
+      capabilities?: Partial<RecorderCapabilities>;
+    }>('init', config);
+    this.capabilities = result?.capabilities ?? {};
+    this.initialized = true;
+  }
+
+  private async startInternal(
+    config: Record<string, unknown>,
+    initialize: boolean
+  ): Promise<void> {
     if (this.process && this.process.exitCode === null) {
       if (this.startupError) throw this.startupError;
-      console.warn('VideoDB Capture: Process already running');
+      if (initialize) await this.initialize(config);
       return;
     }
 
     this.stopping = false;
     this.startupError = null;
     this.initConfig = config;
+    this.initializeOnRestart = initialize;
+    this.initialized = false;
+    this.capabilities = {};
 
     // Ensure binary is installed
     if (!this.isDev && !this.installer.isInstalled()) {
@@ -279,6 +315,7 @@ export class BinaryManager extends EventEmitter {
         stderrRl.close();
         stdoutRl.close();
         this.process = null;
+        this.initialized = false;
 
         // Auto-restart logic
         if (
@@ -300,7 +337,10 @@ export class BinaryManager extends EventEmitter {
 
             setTimeout(() => {
               if (!this.stopping)
-                void this.start(this.initConfig).catch(() => {
+                void this.start(
+                  this.initConfig,
+                  this.initializeOnRestart
+                ).catch(() => {
                   this.emit('error', {
                     type: 'restart',
                     message: 'Recorder restart failed',
@@ -327,12 +367,7 @@ export class BinaryManager extends EventEmitter {
       // Start health checks
       this.startHealthCheck();
 
-      // Send init command
-      this.capabilities = {};
-      const initialized = await this.sendCommand<{
-        capabilities?: Partial<RecorderCapabilities>;
-      }>('init', config);
-      this.capabilities = initialized?.capabilities ?? {};
+      if (initialize) await this.initialize(config);
     } catch (error) {
       console.error('VideoDB Capture: Failed to initialize:', error);
       throw error;
@@ -384,6 +419,7 @@ export class BinaryManager extends EventEmitter {
    * Gracefully stop the binary
    */
   public async stop(): Promise<void> {
+    if (this.startup) await this.startup;
     this.stopping = true;
     if (!this.process) {
       return;

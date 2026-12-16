@@ -122,3 +122,36 @@ Node keeps permission status strings and EventEmitter listeners. Use
 Set channel `store` explicitly when sharing configuration: existing Python Channel
 objects default to false. Neither SDK release nor the 0.3.6 Python wheels have
 been published as part of this preparation.
+
+## Read-only activity queries (T78)
+
+```ts
+const activity = await client.getAudioActivity();
+const holders = await client.getMicHolders();
+```
+
+Both commands take no parameters and are read-only. They can run before `init`:
+the SDK starts the process if needed without sending `init`. The binary always
+returns a successful snapshot, including when no recording or detector exists;
+ordinary process/transport errors can still propagate. Requires a binary with the
+final T78 commands; the final 0.3.9 hash update is pending.
+
+`getAudioActivity` returns `{recording, mic, systemAudio}`. Each recorded track has
+`quietSignalSeconds`, `quietSoundSeconds`, and `paused`. Active durations are
+numbers; paused tracks have both durations `null` and `paused: true`. An
+unrecorded track is `null`; when not recording, both tracks are `null` and
+`recording` is false.
+
+`getMicHolders` returns `{observedAt, available, mic: {apps}, camera: {inUse, apps},
+limits}`. `observedAt` is an ISO timestamp or `null`, and `camera.inUse` is a
+boolean or `null`. Before init or without a detector, `available` is false,
+`observedAt` and `camera.inUse` are null, and app arrays are empty.
+
+The binary does no extra holder collection until `getMicHolders` is first called
+in that process. That call opts in and returns `available: false` with
+`limits: ["warming_up"]`; a subsequent detector poll fills the snapshot (about
+2 seconds, up to 30 seconds during macOS backoff). The SDK does not poll or wait
+for availability. `limits` is a string array: known values are `warming_up`,
+`mic_unavailable`, `camera_unavailable`, `camera_device_wide`, and
+`slow_observation`. Unknown values pass through unchanged. Python preserves
+native response keys and returns dictionaries (`null` becomes `None`).
