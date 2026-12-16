@@ -46,13 +46,13 @@ export class RecorderInstaller {
       },
       checksums: {
         'darwin-arm64':
-          'f998f8223e635c1c4608a7e3bd98c0002e79f3fe62e1ea4a3124116c364cc3dd',
+          'cba4846ab1abc857957e8319e8a0605ecf4f2b7d7f900bf91af76fa7f8d21ffb',
         'darwin-x64':
-          'edb0fb5d027e63f2bd3e42d51bb060d10f30ffa7eece605e5036c60b5579f9ea',
+          'a590b5c19e0f0aeb5520800bafa78f4abf0a6b007327da7b55cde509c6278481',
         'win32-x64':
-          '759a83ec0ea57ce28592ad84b9e3985226e0a3e1d5d15db512d571cc42130bb4',
+          'c9ca587a9b5b4738b6e7c3fe3dac934eb19fb17f1ff3bb62ded3ead851cd0317',
         'linux-x64':
-          '751767cfbc8b4b0228b53aa838d11e39fbac676be262c13ffb0bdfbb6b78f315',
+          'e48a2981716477ba296caac51afeb11c2328e6f9f07f941da60b2c54f2af2f03',
       },
     };
 
