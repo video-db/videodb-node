@@ -133,6 +133,8 @@ export type {
   ManagedRecordingFailure,
   ManagedTokenRequest,
   RecordingStopResult,
+  RecordingReadyResult,
+  RecordingCancelledResult,
   RecorderCapabilities,
 } from './types';
 

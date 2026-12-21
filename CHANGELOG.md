@@ -37,10 +37,10 @@ Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux,
 
 - **Capture binary 0.3.10 behaviour.**
   - Several recorder processes can now run under one OS account, so `INSTANCE_ALREADY_RUNNING` no longer occurs. Pass a stable `clientName`: recovery only picks up recordings from the same `clientName` and API environment.
-  - A stop sent while a start is pending is honoured; the start rejects with `CAPTURE_INTERRUPTED`.
+  - A stop sent while a start is pending is honoured; the start rejects with `CAPTURE_INTERRUPTED`. If nothing was recorded, `stopRecording()` resolves `{ status: 'cancelled' }` and nothing is delivered. `RecordingStopResult` is now `RecordingReadyResult | RecordingCancelledResult`; check `status` before using `recordingId`. The stop's timeout counts from when the start settles.
   - A recording stops itself at 5% battery or below (`BATTERY_STOPPED`) and is still delivered. A start at that level is refused with `INSUFFICIENT_BATTERY`.
   - A deferred start that fails on the network reports `NETWORK_ERROR` instead of an authorization error. A macOS window recording with no frame within 3 seconds fails with `NATIVE_START_FAILED`.
-  - Delivery stops after three confirmed processing failures. After `recording-token-error`, automatic token refresh stops.
+  - Delivery stops after three confirmed processing failures. After `recording-token-error`, automatic token refresh stops. `listRecordings()` or `listLocalRecordings()` makes the recorder ask again; the SDK answers with a fresh token and a new retry budget, and never resends a token it already used.
   - `relayRecording()` throws the recorder's own error, retries `RECORDING_BUSY` briefly, and a relay that returns `complete` resolves `waitForProcessing()` at once.
   - `ProcessingComplete.fileRetained` is optional, which can affect strict TypeScript code.
 

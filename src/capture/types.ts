@@ -483,11 +483,25 @@ export interface ManagedRecording {
   errorCode: string | null;
   retryable: boolean;
 }
-export interface RecordingStopResult {
+/** The recording is finalized and queued for delivery. */
+export interface RecordingReadyResult {
   recordingId: string;
   status: 'ready';
   durationSeconds: number;
 }
+/**
+ * The stop ended capture before any media was recorded; nothing will be delivered.
+ * `recordingId` and `sessionId` are present only when the recorder supplied them.
+ */
+export interface RecordingCancelledResult {
+  status: 'cancelled';
+  recordingId?: string;
+  sessionId?: string;
+}
+/** Check `status` before using `recordingId`. */
+export type RecordingStopResult =
+  | RecordingReadyResult
+  | RecordingCancelledResult;
 export interface RecorderCapabilities {
   managedDeferredRecording: boolean;
   /** Omitted when not advertised by the installed binary. */

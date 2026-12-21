@@ -969,7 +969,7 @@ test('busy relay retries the same token and preserves completed fileRetained fal
   ).toMatchObject({ fileRetained: false });
 });
 
-test('native token error stops an in-flight refresh until explicit relay', async () => {
+test('native token error drops an in-flight refresh; a later request is answered', async () => {
   let provide!: (value: string) => void;
   const provider = jest.fn(
     () =>
@@ -982,28 +982,205 @@ test('native token error stops an in-flight refresh until explicit relay', async
   await client.stopRecording();
   const listener = jest.fn();
   client.on('recording-token-error', listener);
+  const relays = () =>
+    manager.sendCommand.mock.calls.filter(([c]) => c === 'relayRecording');
   manager.emit('recording-token-needed', needed);
   await tick();
   const error = { ...needed, error: 'rejected', fileRetained: true };
   manager.emit('recording-token-error', error);
-  provide('fresh');
+  provide('stale');
   await tick();
+  expect(listener).toHaveBeenCalledWith(error);
+  expect(relays()).toHaveLength(0);
+  // The recorder asks again (after a listing); that request is answered.
   manager.emit('recording-token-needed', needed);
   await tick();
-  expect(provider).toHaveBeenCalledTimes(1);
-  expect(listener).toHaveBeenCalledWith(error);
-  expect(
-    manager.sendCommand.mock.calls.filter(([c]) => c === 'relayRecording')
-  ).toHaveLength(0);
-  await client.relayRecording({
+  expect(provider).toHaveBeenCalledTimes(2);
+  provide('fresh');
+  await tick();
+  expect(relays()).toEqual([
+    [
+      'relayRecording',
+      expect.objectContaining({ recordingId: 'rec-one', uploadToken: 'fresh' }),
+    ],
+  ]);
+});
+
+test.each(['managed', 'session'] as const)(
+  'after a %s token error, listing restarts the refresh budget and used tokens stay rejected',
+  async mode => {
+    const tokens = ['fresh-1', 'fresh-2', 'fresh-3', 'fresh-1'];
+    const provider = jest.fn(async () => tokens.shift()!);
+    const { client, manager } = setup({
+      getRecorderToken: provider,
+      maxTokenRefreshAttempts: 1,
+    });
+    const request =
+      mode === 'managed'
+        ? needed
+        : { recordingId: 'rec-one', sessionId: 'server-session' };
+    const list = () =>
+      mode === 'managed'
+        ? client.listRecordings({ owner: 'alice' })
+        : client.listLocalRecordings();
+    manager.sendCommand.mockImplementation(async command => {
+      if (command === 'startRecording')
+        return { recordingId: 'rec-one', mode: 'deferred' };
+      if (command === 'stopRecording')
+        return { recordingId: 'rec-one', status: 'ready', durationSeconds: 5 };
+      if (command === 'relayRecording')
+        return { recordingId: 'rec-one', status: 'accepted' };
+      if (command === 'listRecordings')
+        return {
+          recordings: [
+            { recordingId: 'rec-one', owner: 'alice', stage: 'ready' },
+          ],
+        };
+      if (command === 'listLocalRecordings')
+        return {
+          recordings: [{ recordingId: 'rec-one', sessionId: 'server-session' }],
+        };
+    });
+    if (mode === 'managed') {
+      await client.startRecording(start);
+      await client.stopRecording();
+    }
+    const relayed = () =>
+      manager.sendCommand.mock.calls
+        .filter(([c]) => c === 'relayRecording')
+        .map(([, p]) => p.uploadToken);
+    const errors = jest.fn();
+    client.on('recording-token-error', errors);
+    manager.emit('recording-token-needed', request);
+    await tick();
+    // The recorder's own retry is over budget; it then reports the rejection.
+    manager.emit('recording-token-needed', request);
+    await tick();
+    expect(relayed()).toEqual(['fresh-1']);
+    manager.emit('recording-token-error', { ...request, error: 'rejected' });
+    await list();
+    manager.emit('recording-token-needed', request);
+    await tick();
+    expect(relayed()).toEqual(['fresh-1', 'fresh-2']);
+    await list();
+    manager.emit('recording-token-needed', request);
+    await tick();
+    expect(relayed()).toEqual(['fresh-1', 'fresh-2', 'fresh-3']);
+    // A token already used is never sent again, even with a fresh budget.
+    await list();
+    manager.emit('recording-token-needed', request);
+    await tick();
+    expect(relayed()).toEqual(['fresh-1', 'fresh-2', 'fresh-3']);
+    expect(provider).toHaveBeenCalledTimes(4);
+    expect(errors).toHaveBeenLastCalledWith(
+      expect.objectContaining({ recordingId: 'rec-one' })
+    );
+    await client.shutdown({ waitForProcessing: false });
+  }
+);
+
+test.each(['managed', 'session'] as const)(
+  'a %s stop sent during a pending start is timed from when the start settles',
+  async mode => {
+    const { client, manager } = setup({ sessionToken: 'live' });
+    let rejectStart!: (error: Error) => void;
+    manager.sendCommand.mockImplementation(async command => {
+      if (command === 'startRecording')
+        return new Promise((_resolve, reject) => {
+          rejectStart = reject;
+        });
+      if (command === 'stopRecording') return { status: 'stopped' };
+    });
+    const starting =
+      mode === 'managed'
+        ? client.startRecording(start)
+        : client.startSession({ sessionId: 'live', channels: start.channels });
+    const rejected = expect(starting).rejects.toMatchObject({
+      code: 'CAPTURE_INTERRUPTED',
+    });
+    const stopping =
+      mode === 'managed' ? client.stopRecording() : client.stopSession();
+    await tick();
+    const stop = manager.sendCommand.mock.calls.find(
+      ([c]) => c === 'stopRecording'
+    )!;
+    expect(stop[2]).toBe(155000);
+    const startSettled = stop[3] as Promise<unknown>;
+    expect(startSettled).toBeInstanceOf(Promise);
+    let settled = false;
+    void startSettled.then(() => (settled = true));
+    await tick();
+    expect(settled).toBe(false);
+    rejectStart(new CaptureCommandError({ code: 'CAPTURE_INTERRUPTED' }));
+    await rejected;
+    await tick();
+    expect(settled).toBe(true);
+    await stopping;
+  }
+);
+
+test('a stop that cancels a pending start resolves a typed cancelled result', async () => {
+  const { client, manager } = setup();
+  let rejectStart!: (error: Error) => void;
+  manager.sendCommand.mockImplementation(async command => {
+    if (command === 'startRecording')
+      return new Promise((_resolve, reject) => {
+        rejectStart = reject;
+      });
+    if (command === 'stopRecording') {
+      rejectStart(new CaptureCommandError({ code: 'CAPTURE_INTERRUPTED' }));
+      return { status: 'stopped' };
+    }
+  });
+  const rejected = expect(client.startRecording(start)).rejects.toMatchObject({
+    code: 'CAPTURE_INTERRUPTED',
+  });
+  const result = await client.stopRecording();
+  await rejected;
+  expect(result).toEqual({ status: 'cancelled' });
+  if (result.status === 'ready') throw new Error('expected cancelled');
+  expect(result.recordingId).toBeUndefined();
+  expect(client.isCapturing).toBe(false);
+  await client.shutdown();
+});
+
+test('a stop before the first picture carries the started ID and is not a pending delivery', async () => {
+  const { client, manager } = setup();
+  await client.startRecording(start);
+  manager.sendCommand.mockResolvedValueOnce({ status: 'stopped' });
+  expect(await client.stopRecording()).toEqual({
+    status: 'cancelled',
+    recordingId: 'rec-one',
+  });
+  expect(client.isCapturing).toBe(false);
+  const waiting = client.waitForProcessing({
+    recordingId: 'rec-one',
+    timeoutMs: 1000,
+  });
+  manager.emit('recording-failed', {
     recordingId: 'rec-one',
     owner: 'alice',
-    uploadToken: 'manual',
+    errorCode: 'CAPTURE_INTERRUPTED',
+    retryable: false,
+    fileRetained: false,
   });
-  expect(manager.sendCommand).toHaveBeenLastCalledWith(
-    'relayRecording',
-    expect.objectContaining({ uploadToken: 'manual' })
-  );
+  await expect(waiting).rejects.toMatchObject({ code: 'CAPTURE_INTERRUPTED' });
+  await client.shutdown();
+});
+
+test('a cancelled stop passes through IDs from a newer recorder', async () => {
+  const { client, manager } = setup();
+  await client.startRecording(start);
+  manager.sendCommand.mockResolvedValueOnce({
+    status: 'stopped',
+    recordingId: 'rec-two',
+    sessionId: 'server-session',
+  });
+  expect(await client.stopRecording()).toEqual({
+    status: 'cancelled',
+    recordingId: 'rec-two',
+    sessionId: 'server-session',
+  });
 });
 
 test('busy listing and terminal retention survive listing and processing waits', async () => {
