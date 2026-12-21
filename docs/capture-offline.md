@@ -73,7 +73,7 @@ The opt-in dev acceptance test is `npm run test:capture:managed` with a backend-
 
 Managed token refresh limits apply to consecutive attempts without delivery progress. Measured sending/server progress resets the count, allowing later token expirations during long deliveries. Relay acceptance alone does not reset it, and returning a previously supplied token is rejected.
 
-`stopRecording({timeoutMs})` permits a custom finalization budget. Its default is at least 155 seconds, increasing to one quarter of elapsed capture time plus 30 seconds for long recordings. A timeout leaves finalization running. A later `recording-ready` event clears capture state, permitting the next recording; it still does not mean processing is complete.
+`stopRecording({timeoutMs})` permits a custom finalization budget. A stop sent while a start is still pending is sent at once; its budget starts when the start settles, and if the stop cancels the start before capture begins it returns `{status: 'cancelled'}` with nothing to deliver. Its default is at least 155 seconds, increasing to one quarter of elapsed capture time plus 30 seconds for long recordings. A timeout leaves finalization running. A later `recording-ready` event clears capture state, permitting the next recording; it still does not mean processing is complete.
 
 Audio-only recording accepts audio-only channels, such as `[{channelId: "mic:default", type: "audio"}]`, optionally with `system_audio:default`. No video channel or window selection is required. The binary supplies a black picture for ingestion; the result remains a video. Empty selections and multiple video sources remain invalid. Use `--audio-only` with the acceptance test to verify this flow.
 

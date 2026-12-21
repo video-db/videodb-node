@@ -45,7 +45,7 @@ export class CaptureCommandError extends Error {
 }
 
 interface PendingCommand {
-  timer: NodeJS.Timeout;
+  timer?: NodeJS.Timeout;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
 }
@@ -389,12 +389,14 @@ export class BinaryManager extends EventEmitter {
   }
 
   /**
-   * Send a command to the binary
+   * Send a command to the binary. With `timeoutAfter`, the command is written at once but
+   * its timeout starts only when that promise settles (the recorder queues it behind it).
    */
   public async sendCommand<T = unknown>(
     command: string,
     params: Record<string, unknown> = {},
-    timeoutMs: number = 30_000
+    timeoutMs: number = 30_000,
+    timeoutAfter?: Promise<unknown>
   ): Promise<T> {
     if (!this.process || !this.process.stdin || this.process.stdin.destroyed) {
       throw new Error('SDK not initialized or binary process is not running.');
@@ -405,25 +407,27 @@ export class BinaryManager extends EventEmitter {
       PROTOCOL_PREFIX + JSON.stringify({ command, commandId, params }) + '\n';
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingCommands.delete(commandId);
-        reject(new Error(`Recorder command '${command}' timed out`));
-      }, timeoutMs);
-      this.pendingCommands.set(commandId, {
-        timer,
+      const pending: PendingCommand = {
         resolve: resolve as (value: unknown) => void,
         reject,
-      });
+      };
+      const arm = () => {
+        if (this.pendingCommands.get(commandId) !== pending) return;
+        pending.timer = setTimeout(() => {
+          this.pendingCommands.delete(commandId);
+          reject(new Error(`Recorder command '${command}' timed out`));
+        }, timeoutMs);
+      };
+      this.pendingCommands.set(commandId, pending);
+      if (timeoutAfter) void timeoutAfter.then(arm, arm);
+      else arm();
       this.process!.stdin!.write(payload, err => {
-        if (err) {
-          const pending = this.pendingCommands.get(commandId);
-          if (pending) {
-            clearTimeout(pending.timer);
-            pending.reject(
-              new Error(`Failed to send command '${command}': ${err.message}`)
-            );
-            this.pendingCommands.delete(commandId);
-          }
+        if (err && this.pendingCommands.get(commandId) === pending) {
+          clearTimeout(pending.timer);
+          pending.reject(
+            new Error(`Failed to send command '${command}': ${err.message}`)
+          );
+          this.pendingCommands.delete(commandId);
         }
       });
     });

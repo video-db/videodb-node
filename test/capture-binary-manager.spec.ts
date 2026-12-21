@@ -128,6 +128,39 @@ test('overlapping start and stop replies are matched by ID, including retry deta
   expect(internals.pendingCommands.size).toBe(0);
 });
 
+test('a command queued behind a start is timed from when the start settles', async () => {
+  const { manager, child, internals } = fixture();
+  const flush = async () => {
+    for (let n = 0; n < 5; n++) await Promise.resolve();
+  };
+  const start = manager.sendCommand('startRecording', {}, 310_000);
+  let startError: string | undefined;
+  const startSettled = start.catch(e => {
+    startError = e.message;
+  });
+  let stopError: string | undefined;
+  void manager
+    .sendCommand('stopRecording', {}, 155_000, startSettled)
+    .catch(e => {
+      stopError = e.message;
+    });
+  expect(child.stdin.write).toHaveBeenCalledTimes(2);
+  jest.advanceTimersByTime(300_000);
+  await flush();
+  expect(stopError).toBeUndefined();
+  jest.advanceTimersByTime(10_000);
+  await flush();
+  expect(startError).toContain('timed out');
+  jest.advanceTimersByTime(154_000);
+  await flush();
+  expect(stopError).toBeUndefined();
+  jest.advanceTimersByTime(1_000);
+  await flush();
+  expect(stopError).toBe("Recorder command 'stopRecording' timed out");
+  expect(internals.pendingCommands.size).toBe(0);
+  expect(jest.getTimerCount()).toBe(0);
+});
+
 test('storage startup failure preserves RECORDING_STATE_ERROR', async () => {
   const { manager, internals } = fixture();
   manager.on('error', () => {});
