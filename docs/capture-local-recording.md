@@ -1,6 +1,6 @@
 # Local recording, tokens, and recovery
 
-Node `release-0.4.3` uses binary 0.3.8 on macOS, Windows and Linux for the live + local recording lifecycle through `videodb/capture`. For deferred recording without RTStreams, use the [migration guide](capture-offline.md).
+Node SDK 0.4.3 uses capture binary 0.3.10 on macOS, Windows and Linux for the live + local recording lifecycle through `videodb/capture`. For deferred recording without RTStreams, use the [migration guide](capture-offline.md).
 
 - `listLocalRecordings(): Promise<LocalRecording[]>` returns durable jobs for the configured API environment, including their `recordingId`, `sessionId`, `stage`, duration, partial status, and result. It does not itself relay jobs. Initialization can emit token requests for retained jobs, invoking a configured provider.
 - `relayRecording({ recordingId, uploadToken })` resolves with `{ recordingId, status: 'accepted' }`. Acceptance is not upload or ingestion completion.
@@ -8,6 +8,10 @@ Node `release-0.4.3` uses binary 0.3.8 on macOS, Windows and Linux for the live 
 - `shutdown()` stops active capture, waits for tracked local processing, then shuts down the process. On terminal processing failure/timeout it rejects and leaves the recorder running. Delayed retries remain available for recovery instead of blocking shutdown. `shutdown({ waitForProcessing: false })` explicitly suspends pending work for later recovery. Do not treat `stopSession()` or `recording-complete` as ingestion completion.
 
 The client forwards `recording-notice`, `processing-progress`, `local-recording-ready`, `recording-token-needed`, `processing-complete`, `local-recording-failed`, and `recording-relay-failed`. It emits `recording-token-error` when automatic token acquisition/submission fails. Native `recording-started` and `recording-complete` also retain the SDK's `recording:started` / `recording:stopped` aliases.
+
+## Partial recordings
+
+Recorder 0.3.9 preserves full audio through stop when a video format change affects decoding. Such recordings have `partial: true` and `partialReason: "video_format_changed"`, with video held at the last good picture; this no longer means the recording failed. `video_dropout` and `writer_failed` are additional partial reasons in the final build. Preserve unknown reason strings. Partial media is distinct from delivery failure; wait for `processing-complete` to confirm ingestion. Legacy audio-only failures use the existing `recording-relay-failed` and `processing-failed` events with `RECONCILIATION_REQUIRED` or `DELIVERY_INTERRUPTED`.
 
 ## Microphone-only permissions
 
@@ -118,3 +122,36 @@ Node keeps permission status strings and EventEmitter listeners. Use
 Set channel `store` explicitly when sharing configuration: existing Python Channel
 objects default to false. Neither SDK release nor the 0.3.6 Python wheels have
 been published as part of this preparation.
+
+## Read-only activity queries (T78)
+
+```ts
+const activity = await client.getAudioActivity();
+const holders = await client.getMicHolders();
+```
+
+Both commands take no parameters and are read-only. They can run before `init`:
+the SDK starts the process if needed without sending `init`. The binary always
+returns a successful snapshot, including when no recording or detector exists;
+ordinary process/transport errors can still propagate. Requires a binary with the
+the audio activity and mic holder commands, which capture binary 0.3.9 and later provide.
+
+`getAudioActivity` returns `{recording, mic, systemAudio}`. Each recorded track has
+`quietSignalSeconds`, `quietSoundSeconds`, and `paused`. Active durations are
+numbers; paused tracks have both durations `null` and `paused: true`. An
+unrecorded track is `null`; when not recording, both tracks are `null` and
+`recording` is false.
+
+`getMicHolders` returns `{observedAt, available, mic: {apps}, camera: {inUse, apps},
+limits}`. `observedAt` is an ISO timestamp or `null`, and `camera.inUse` is a
+boolean or `null`. Before init or without a detector, `available` is false,
+`observedAt` and `camera.inUse` are null, and app arrays are empty.
+
+The binary does no extra holder collection until `getMicHolders` is first called
+in that process. That call opts in and returns `available: false` with
+`limits: ["warming_up"]`; a subsequent detector poll fills the snapshot (about
+2 seconds, up to 30 seconds during macOS backoff). The SDK does not poll or wait
+for availability. `limits` is a string array: known values are `warming_up`,
+`mic_unavailable`, `camera_unavailable`, `camera_device_wide`, and
+`slow_observation`. Unknown values pass through unchanged. Python preserves
+native response keys and returns dictionaries (`null` becomes `None`).

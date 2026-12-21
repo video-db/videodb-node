@@ -98,3 +98,47 @@ test.each(['INSTANCE_ALREADY_RUNNING', 'INSTANCE_LOCK_UNAVAILABLE'])(
     expect(jest.getTimerCount()).toBe(0);
   }
 );
+
+test('overlapping start and stop replies are matched by ID, including retry details', async () => {
+  const { manager, child, internals } = fixture();
+  const start = manager.sendCommand('startRecording');
+  const stop = manager.sendCommand('stopRecording');
+  const [first, second] = child.stdin.write.mock.calls.map(([wire]) =>
+    JSON.parse(wire.slice(PROTOCOL_PREFIX.length))
+  );
+  const rejected = expect(start).rejects.toMatchObject({
+    code: 'NETWORK_ERROR',
+    retryable: true,
+    details: { retryable: true },
+  });
+  internals.handleMessage({
+    type: 'response',
+    commandId: second.commandId,
+    status: 'success',
+    result: { status: 'stopped' },
+  });
+  internals.handleMessage({
+    type: 'response',
+    commandId: first.commandId,
+    status: 'error',
+    result: { code: 'NETWORK_ERROR', details: { retryable: true } },
+  });
+  expect(await stop).toEqual({ status: 'stopped' });
+  await rejected;
+  expect(internals.pendingCommands.size).toBe(0);
+});
+
+test('storage startup failure preserves RECORDING_STATE_ERROR', async () => {
+  const { manager, internals } = fixture();
+  manager.on('error', () => {});
+  const init = manager.sendCommand('init');
+  const rejected = expect(init).rejects.toMatchObject({
+    code: 'RECORDING_STATE_ERROR',
+  });
+  internals.handleMessage({
+    type: 'event',
+    event: 'error',
+    payload: { code: 'RECORDING_STATE_ERROR', message: 'Storage unavailable' },
+  });
+  await rejected;
+});

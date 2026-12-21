@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { BinaryManager, CaptureCommandError } from './binaryManager';
 import type {
+  AudioActivity,
+  MicHolders,
   AvailableWindows,
   RecordingNotices,
   StartRecordingOptions,
@@ -85,6 +87,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
 
   private initialization?: Promise<void>;
   private tokenProvider?: RecorderTokenProvider;
+  private tokenRefreshStopped = new Set<string>();
   private maxTokenRefreshAttempts: number;
   private tokenHashes = new Map<string, Set<string>>();
   private tokenTasks = new Map<string, Promise<void>>();
@@ -118,10 +121,76 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   private localRecordingId: string | null = null;
   private localOutcomes = new Map<string, LocalRecordingResult | Error>();
 
-  private serializeCapture<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.captureOperations.then(operation);
+  private startingCapture?: {
+    mode: 'managed' | 'session';
+    sent: Promise<boolean>;
+    signal: (sent: boolean) => void;
+  };
+  private stoppingCapture?: Promise<unknown>;
+
+  private serializeCapture<T>(
+    operation: () => Promise<T>,
+    mode?: 'managed' | 'session'
+  ): Promise<T> {
+    const result = this.captureOperations.then(async () => {
+      if (!mode) return operation();
+      let signal!: (sent: boolean) => void;
+      const sent = new Promise<boolean>(resolve => {
+        signal = resolve;
+      });
+      const starting = { mode, sent, signal };
+      this.startingCapture = starting;
+      try {
+        return await operation();
+      } finally {
+        signal(false); // Unblock stop if validation/init failed before a command was sent.
+        if (this.startingCapture === starting) this.startingCapture = undefined;
+      }
+    });
     this.captureOperations = result.catch(() => {});
     return result;
+  }
+
+  private sendStartCommand<T>(params: Record<string, unknown>): Promise<T> {
+    const response = this.binaryManager.sendCommand<T>(
+      'startRecording',
+      params,
+      310_000
+    );
+    this.startingCapture?.signal(true); // The command is written before stop is allowed through.
+    return response;
+  }
+
+  private async stopCapture<T>(
+    mode: 'managed' | 'session',
+    operation: (starting: boolean) => Promise<T>
+  ): Promise<T> {
+    // Let a start called in the same JS turn enter its serialized operation.
+    await Promise.resolve();
+    if (this.stoppingCapture) return this.stoppingCapture as Promise<T>;
+    const starting = this.startingCapture;
+    if (!starting || starting.mode !== mode)
+      return this.serializeCapture(() => operation(false));
+    const startSettled = this.captureOperations;
+    const stop = (async () => {
+      if (!(await starting.sent)) {
+        await startSettled;
+        return operation(false);
+      }
+      const result = await operation(true);
+      await startSettled;
+      // A late start reply must not restore a recording already stopped.
+      if (mode === 'managed') this.managedRecordingId = null;
+      else this.currentSessionId = null;
+      return result;
+    })();
+    this.stoppingCapture = stop;
+    this.captureOperations = Promise.allSettled([startSettled, stop]);
+    try {
+      return await stop;
+    } finally {
+      if (this.stoppingCapture === stop) this.stoppingCapture = undefined;
+    }
   }
 
   public on<K extends keyof CaptureClientEvents>(
@@ -158,6 +227,27 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       dev: options.dev,
       restartOnError: options.restartOnError,
     });
+
+    this.binaryManager.on(
+      'recording-token-error',
+      (event: RecordingIdentity & { owner?: string }) => {
+        const stopRefresh = () => {
+          this.tokenRefreshStopped.add(event.recordingId);
+          const error = new CaptureCommandError({
+            code: 'TOKEN_REFRESH_FAILED',
+            message:
+              'Recorder rejected authorization; relay explicitly with a fresh token',
+          });
+          this.outcomes.set(`recording:${event.recordingId}`, error);
+          if (event.sessionId)
+            this.outcomes.set(`session:${event.sessionId}`, error);
+          this.processing.emit('change');
+        };
+        if (event.owner) this.withManagedOwner(event, stopRefresh);
+        else stopRefresh();
+        this.emit('recording-token-error', event);
+      }
+    );
 
     for (const name of ['recording-failed', 'processing-failed']) {
       this.binaryManager.on(name, (payload: ManagedRecordingFailure) => {
@@ -402,7 +492,11 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     generation: number
   ): Promise<void> {
     try {
-      if (generation !== this.lifecycleGeneration) return;
+      if (
+        generation !== this.lifecycleGeneration ||
+        this.tokenRefreshStopped.has(identity.recordingId)
+      )
+        return;
       const hashes =
         this.tokenHashes.get(identity.recordingId) ?? new Set<string>();
       if (hashes.size >= this.maxTokenRefreshAttempts)
@@ -411,7 +505,11 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
         ...identity,
         forceRefresh: true,
       });
-      if (generation !== this.lifecycleGeneration) return;
+      if (
+        generation !== this.lifecycleGeneration ||
+        this.tokenRefreshStopped.has(identity.recordingId)
+      )
+        return;
       if (token === null) {
         this.pendingRecordings.delete(identity.recordingId);
         this.processing.emit('change');
@@ -426,8 +524,17 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
         recordingId: identity.recordingId,
         uploadToken: token,
       });
-    } catch {
-      if (generation !== this.lifecycleGeneration) return;
+    } catch (failure) {
+      if (
+        failure instanceof CaptureCommandError &&
+        (failure.retryable === true || failure.code === 'RECORDING_BUSY')
+      )
+        return;
+      if (
+        generation !== this.lifecycleGeneration ||
+        this.tokenRefreshStopped.has(identity.recordingId)
+      )
+        return;
       // Do not propagate provider/HTTP exceptions, which may contain credentials.
       const error =
         'Could not obtain or submit a fresh recorder token; bypass token caches and retry explicitly';
@@ -458,6 +565,11 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
 
   private managedFailure(event: ManagedRecordingFailure): void {
     this.withManagedOwner(event, () => {
+      if (
+        event.errorCode === 'CAPTURE_INTERRUPTED' &&
+        this.managedRecordingId === event.recordingId
+      )
+        this.managedRecordingId = null;
       if (event.retrying === true) {
         this.retryingRecordings.add(event.recordingId);
       } else {
@@ -517,7 +629,11 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     request: { submitted: boolean }
   ): Promise<void> {
     try {
-      if (generation !== this.lifecycleGeneration) return;
+      if (
+        generation !== this.lifecycleGeneration ||
+        this.tokenRefreshStopped.has(event.recordingId)
+      )
+        return;
       const outcome = this.outcomes.get(`recording:${event.recordingId}`);
       if (outcome && !(outcome instanceof Error)) return;
       const hashes =
@@ -526,7 +642,11 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       if (attempts >= this.maxTokenRefreshAttempts)
         throw new Error('Refresh limit');
       const token = await this.tokenProvider!({ ...event, forceRefresh: true });
-      if (generation !== this.lifecycleGeneration) return;
+      if (
+        generation !== this.lifecycleGeneration ||
+        this.tokenRefreshStopped.has(event.recordingId)
+      )
+        return;
       if (token === null) {
         this.pendingRecordings.delete(event.recordingId);
         this.processing.emit('change');
@@ -544,8 +664,17 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
         owner: event.owner,
         uploadToken: token,
       });
-    } catch {
-      if (generation !== this.lifecycleGeneration) return;
+    } catch (failure) {
+      if (
+        failure instanceof CaptureCommandError &&
+        (failure.retryable === true || failure.code === 'RECORDING_BUSY')
+      )
+        return;
+      if (
+        generation !== this.lifecycleGeneration ||
+        this.tokenRefreshStopped.has(event.recordingId)
+      )
+        return;
       this.managedFailure({ ...event, errorCode: 'TOKEN_REFRESH_FAILED' });
       this.emit('recording-token-error', {
         recordingId: event.recordingId,
@@ -622,29 +751,24 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       const buffered: Array<{ recordingId: string; apply: () => void }> = [];
       this.startingEvents = { owner: options.owner, events: buffered };
       try {
-        const started =
-          await this.binaryManager.sendCommand<LocalRecordingStarted>(
-            'startRecording',
-            {
-              mode: 'deferred',
-              ...(options.live === undefined ? {} : { live: options.live }),
-              ...(options.resolution === undefined
-                ? {}
-                : { resolution: options.resolution }),
-              owner: options.owner,
-              collectionId: options.collectionId,
-              uploadToken: options.uploadToken,
-              ...(options.name === undefined ? {} : { name: options.name }),
-              ...(options.recordingId === undefined
-                ? {}
-                : { recordingId: options.recordingId }),
-              channels: options.channels.map(c => ({
-                channel_id: c.channelId,
-                type: c.type,
-              })),
-            },
-            310_000
-          );
+        const started = await this.sendStartCommand<LocalRecordingStarted>({
+          mode: 'deferred',
+          ...(options.live === undefined ? {} : { live: options.live }),
+          ...(options.resolution === undefined
+            ? {}
+            : { resolution: options.resolution }),
+          owner: options.owner,
+          collectionId: options.collectionId,
+          uploadToken: options.uploadToken,
+          ...(options.name === undefined ? {} : { name: options.name }),
+          ...(options.recordingId === undefined
+            ? {}
+            : { recordingId: options.recordingId }),
+          channels: options.channels.map(c => ({
+            channel_id: c.channelId,
+            type: c.type,
+          })),
+        });
         this.managedRecordingId = started.recordingId;
         this.managedStartedAt = performance.now();
         this.managedOwners.set(started.recordingId, options.owner);
@@ -656,22 +780,25 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       } finally {
         this.startingEvents = undefined;
       }
-    });
+    }, 'managed');
   }
 
   /** Resolves on readiness; use waitForProcessing for the video result. */
   public stopRecording(
     options: { uploadToken?: string; timeoutMs?: number } = {}
   ): Promise<RecordingStopResult> {
-    return this.serializeCapture(async () => {
-      if (!this.managedRecordingId)
+    return this.stopCapture('managed', async starting => {
+      if (!this.managedRecordingId && !starting)
         throw new Error('No managed recording is active');
       const timeoutMs =
         options.timeoutMs ??
-        Math.max(
-          155_000,
-          Math.ceil((performance.now() - this.managedStartedAt) / 4) + 30_000
-        );
+        (starting
+          ? 155_000
+          : Math.max(
+              155_000,
+              Math.ceil((performance.now() - this.managedStartedAt) / 4) +
+                30_000
+            ));
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
         throw new Error('timeoutMs must be positive');
       try {
@@ -720,10 +847,14 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
               recordingId: job.recordingId,
               owner: job.owner,
               result: job.result,
+              ...(job.fileRetained === undefined
+                ? {}
+                : { fileRetained: job.fileRetained }),
             });
             this.pendingRecordings.delete(job.recordingId);
           } else if (
-            ['ready', 'uploaded', 'processing'].includes(job.stage) &&
+            (['ready', 'uploaded', 'processing'].includes(job.stage) ||
+              job.busy === true) &&
             !this.outcomes.has(`recording:${job.recordingId}`)
           ) {
             this.pendingRecordings.add(job.recordingId);
@@ -772,22 +903,65 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       throw new Error('Matching owner is required for managed relay');
     if (options.owner)
       this.managedOwners.set(options.recordingId, options.owner);
+    this.tokenRefreshStopped.delete(options.recordingId);
     this.pendingRecordings.add(options.recordingId);
     this.retryingRecordings.delete(options.recordingId);
     this.outcomes.delete(`recording:${options.recordingId}`);
     const sessionId = this.recordingSessions.get(options.recordingId);
     if (sessionId) this.outcomes.delete(`session:${sessionId}`);
     try {
-      return await this.binaryManager.sendCommand<RelayRecordingResult>(
-        'relayRecording',
-        { ...options }
-      );
-    } catch {
-      const error = new Error(
-        'Relay request rejected; recording retained for recovery'
-      );
-      this.outcomes.set(`recording:${options.recordingId}`, error);
-      if (sessionId) this.outcomes.set(`session:${sessionId}`, error);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const result =
+            await this.binaryManager.sendCommand<RelayRecordingResult>(
+              'relayRecording',
+              { ...options }
+            );
+          if (result.status === 'complete' && result.result) {
+            const outcome = {
+              ...result,
+              ...(options.owner
+                ? { owner: options.owner }
+                : { sessionId: sessionId ?? '' }),
+              result: result.result,
+            };
+            this.outcomes.set(`recording:${options.recordingId}`, outcome);
+            this.pendingRecordings.delete(options.recordingId);
+            if (sessionId) {
+              this.outcomes.set(`session:${sessionId}`, outcome);
+              this.pendingSessions.delete(sessionId);
+            }
+            this.processing.emit('change');
+          }
+          return result;
+        } catch (error) {
+          if (
+            !(error instanceof CaptureCommandError) ||
+            error.code !== 'RECORDING_BUSY' ||
+            attempt >= 2
+          )
+            throw error;
+          await new Promise(resolve =>
+            setTimeout(resolve, 250 * (attempt + 1))
+          );
+        }
+      }
+    } catch (failure) {
+      const error =
+        failure instanceof CaptureCommandError
+          ? failure
+          : new Error(
+              'Relay request rejected; recording retained for recovery'
+            );
+      if (
+        error instanceof CaptureCommandError &&
+        (error.retryable === true || error.code === 'RECORDING_BUSY')
+      ) {
+        this.retryingRecordings.add(options.recordingId);
+      } else {
+        this.outcomes.set(`recording:${options.recordingId}`, error);
+        if (sessionId) this.outcomes.set(`session:${sessionId}`, error);
+      }
       this.processing.emit('change');
       throw error;
     }
@@ -1035,6 +1209,20 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     });
   }
 
+  /** Read audio activity without initializing the recorder or starting capture. */
+  public async getAudioActivity(): Promise<AudioActivity> {
+    if (this.suspending) throw new Error('CaptureClient is suspending');
+    await this.binaryManager.start({}, false);
+    return this.binaryManager.sendCommand<AudioActivity>('getAudioActivity');
+  }
+
+  /** Read holders; the first call opts in to native collection and warms up. */
+  public async getMicHolders(): Promise<MicHolders> {
+    if (this.suspending) throw new Error('CaptureClient is suspending');
+    await this.binaryManager.start({}, false);
+    return this.binaryManager.sendCommand<MicHolders>('getMicHolders');
+  }
+
   /** Read current OS permission without opening the permission dialog. */
   public async getPermissionStatus(
     kind: PermissionTypeValue
@@ -1151,7 +1339,10 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   public startSession(
     config: StartCaptureSessionClientConfig
   ): Promise<CaptureSessionStarted> {
-    return this.serializeCapture(() => this.startSessionInternal(config));
+    return this.serializeCapture(
+      () => this.startSessionInternal(config),
+      'session'
+    );
   }
 
   private async startSessionInternal(
@@ -1213,21 +1404,17 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       channels.find(ch => ch.type === 'video');
 
     try {
-      return await this.binaryManager.sendCommand<CaptureSessionStarted>(
-        'startRecording',
-        {
-          uploadToken: this.sessionToken,
-          sessionId: config.sessionId,
-          ...(config.resolution === undefined
-            ? {}
-            : { resolution: config.resolution }),
-          channels,
-          ...(primaryVideo
-            ? { primary_video_channel_id: primaryVideo.channel_id }
-            : {}),
-        },
-        310_000
-      );
+      return await this.sendStartCommand<CaptureSessionStarted>({
+        uploadToken: this.sessionToken,
+        sessionId: config.sessionId,
+        ...(config.resolution === undefined
+          ? {}
+          : { resolution: config.resolution }),
+        channels,
+        ...(primaryVideo
+          ? { primary_video_channel_id: primaryVideo.channel_id }
+          : {}),
+      });
     } catch (error) {
       this.currentSessionId = null;
       this.pendingSessions.delete(config.sessionId);
@@ -1239,7 +1426,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
    * Stop the current capture session
    */
   public stopSession(): Promise<void> {
-    return this.serializeCapture(() => this.stopSessionInternal());
+    return this.stopCapture('session', () => this.stopSessionInternal());
   }
 
   private async stopSessionInternal(): Promise<void> {

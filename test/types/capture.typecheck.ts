@@ -94,3 +94,24 @@ async function interface036() {
   return { instant, notices, heights, id };
 }
 void interface036;
+
+async function activityTypes() {
+  const audio: import('../../src').AudioActivity =
+    await client.getAudioActivity();
+  const track: import('../../src/capture').AudioTrackActivity | null =
+    audio.mic;
+  if (track?.paused === false) {
+    const seconds: number = track.quietSignalSeconds;
+    void seconds;
+  }
+  const holders: import('../../src').MicHolders = await client.getMicHolders();
+  const inUse: boolean | null = holders.camera.inUse;
+  const observedAt: string | null = holders.observedAt;
+  holders.limits.push('unknown_future_code');
+  // @ts-expect-error No parameters accepted.
+  await client.getAudioActivity({});
+  // @ts-expect-error No parameters accepted.
+  await client.getMicHolders({});
+  return { inUse, observedAt };
+}
+void activityTypes;

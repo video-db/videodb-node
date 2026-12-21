@@ -141,3 +141,5 @@ export type {
   RecordingNotice,
   RecordingNotices,
 } from './types';
+
+export type { AudioTrackActivity, AudioActivity, MicHolders } from './types';

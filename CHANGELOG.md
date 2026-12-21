@@ -2,7 +2,7 @@
 
 ## [0.4.3] (2026-12-15)
 
-Matches videodb-python 0.5.5. Capture binary 0.3.8 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
+Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
 
 ### Added
 
@@ -10,14 +10,18 @@ Matches videodb-python 0.5.5. Capture binary 0.3.8 on macOS, Windows and Linux, 
 
 - **Direct alerts on a stream**: `rtstream.createAlert({ eventId, callbackUrl, segmentation, sampling, threshold, cooldownSeconds })`, `listAlerts()`, `getAlert(alertId)`, `enableAlert(alertId)` and `disableAlert(alertId)`. A direct alert checks one event on the stream's frames every window, with no understanding or index. `getAlert()` returns `status`, `runtimeStatus` and `health`. Same as videodb-python's `RTStream.create_alert()` and friends. Index alerts are unchanged.
 - **`rtstream.startTranscript(..., { keyterms })`**: names, acronyms or terms the transcriber should recognise and spell as given. Up to 100 strings of at most 50 characters, with `modelName: 'pro'`.
-- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.8 with verified archive checksums. SDK and binary versions are independent.
+- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.10 with verified archive checksums. SDK and binary versions are independent.
 - **Instant start.** Local recording starts at once. The `recording-live` event says when the live streams are ready, and a `LIVE_UNAVAILABLE` notice means recording continues without them.
 - **Authorized deferred capture** with `startRecording()`, including `live: false`, audio-only recording, fresh-token delivery and recovery, processing progress and partial recordings.
 - **Controls.** Window controls, and `pauseTracks()` / `resumeTracks()` by track name or channel ID.
 - **Resolution and notices.** 720p or 1080p, recording notices and `getNotices()`. Capabilities report resolutions, notices and instant start, and stay optional for older binaries.
 - **Meeting events.** Typed `meeting-detected` and `meeting-ended`, with microphone activity and the detecting app.
+- **Audio activity and mic holders.** `getAudioActivity()` reports quiet time and pause state for each recorded audio source. `getMicHolders()` reports which apps hold the microphone and camera.
+- **New recording notices** for sustained overload, low battery (`LOW_BATTERY`, `BATTERY_STOPPED`) and loss of live media. Unknown codes still pass through.
 
 ### Changed
+
+- **Preserve audio on video format changes.** Recorder 0.3.9 preserves full audio through stop when a video format change affects decoding. Such recordings have `partial: true` and `partialReason: "video_format_changed"`, with video held at the last good picture; this no longer means the recording failed. `video_dropout` is a new partial reason for video ending early. Preserve unknown reason strings. Partial media is distinct from delivery failure; wait for `processing-complete` to confirm ingestion.
 
 - **Microphone-only permissions.** Recorder 0.3.8 no longer requires Screen Recording on macOS or a saved screen-share grant on Linux for microphone-only recording. macOS system audio still requires Screen Recording; microphone-only recording without it has no echo cancellation. Windows behavior is unchanged.
 
@@ -30,6 +34,15 @@ Matches videodb-python 0.5.5. Capture binary 0.3.8 on macOS, Windows and Linux, 
 - **Dependencies.** Minimum versions are raised to patched releases: `axios` 1.20.0, `tar` 7.5.21, `ws` 8.21.0 and `form-data` 4.0.6. `uuid` is no longer a dependency; IDs come from Node's `crypto.randomUUID()`.
 - **WebSocket listener leak fixed.** `ws.receive()` and `ws.stream()` added a `close` listener for every message they waited on and kept it until the socket closed. A long call ended in `MaxListenersExceededWarning` and growing memory. Each wait now removes its listener when a message arrives.
 - **`requestPermission()` reports the real outcome.** It returned `'granted'` whenever the recorder acknowledged the request, including when the user refused. It now returns the recorder's status: `'granted'`, `'denied'`, `'restricted'` or `'undetermined'`.
+
+- **Capture binary 0.3.10 behaviour.**
+  - Several recorder processes can now run under one OS account, so `INSTANCE_ALREADY_RUNNING` no longer occurs. Pass a stable `clientName`: recovery only picks up recordings from the same `clientName` and API environment.
+  - A stop sent while a start is pending is honoured; the start rejects with `CAPTURE_INTERRUPTED`.
+  - A recording stops itself at 5% battery or below (`BATTERY_STOPPED`) and is still delivered. A start at that level is refused with `INSUFFICIENT_BATTERY`.
+  - A deferred start that fails on the network reports `NETWORK_ERROR` instead of an authorization error. A macOS window recording with no frame within 3 seconds fails with `NATIVE_START_FAILED`.
+  - Delivery stops after three confirmed processing failures. After `recording-token-error`, automatic token refresh stops.
+  - `relayRecording()` throws the recorder's own error, retries `RECORDING_BUSY` briefly, and a relay that returns `complete` resolves `waitForProcessing()` at once.
+  - `ProcessingComplete.fileRetained` is optional, which can affect strict TypeScript code.
 
 ### Removed
 
