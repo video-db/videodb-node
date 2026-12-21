@@ -37,22 +37,22 @@ export class RecorderInstaller {
     // Default binary config - can be overridden or loaded from package.json
     this.binaryConfig = binaryConfig || {
       baseUrl: 'https://artifacts.videodb.io/capture',
-      version: '0.3.9',
+      version: '0.3.10',
       platformVersions: {
-        'darwin-arm64': '0.3.9',
-        'darwin-x64': '0.3.9',
-        'win32-x64': '0.3.9',
-        'linux-x64': '0.3.9',
+        'darwin-arm64': '0.3.10',
+        'darwin-x64': '0.3.10',
+        'win32-x64': '0.3.10',
+        'linux-x64': '0.3.10',
       },
       checksums: {
         'darwin-arm64':
-          'cba4846ab1abc857957e8319e8a0605ecf4f2b7d7f900bf91af76fa7f8d21ffb',
+          '2c388a0c86c1e6f39e4395b3a63c800167051d035ecdf230830eca1c4c46105f',
         'darwin-x64':
-          'a590b5c19e0f0aeb5520800bafa78f4abf0a6b007327da7b55cde509c6278481',
+          '2c388a0c86c1e6f39e4395b3a63c800167051d035ecdf230830eca1c4c46105f',
         'win32-x64':
-          'c9ca587a9b5b4738b6e7c3fe3dac934eb19fb17f1ff3bb62ded3ead851cd0317',
+          '340a439de35f85534435a35023f1e3391a7ea9da8f65fdb1abde9cba8e1f817d',
         'linux-x64':
-          'e48a2981716477ba296caac51afeb11c2328e6f9f07f941da60b2c54f2af2f03',
+          '957f5989a2054ba3906f1cceeda74a655d27020724dcf3e1ea622baf99969ad0',
       },
     };
 

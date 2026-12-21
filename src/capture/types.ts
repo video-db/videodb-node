@@ -133,7 +133,15 @@ export interface CaptureClientEvents {
     | ManagedTokenRequest;
   'recording-token-error':
     | RecordingFailure
-    | { recordingId: string; owner: string; error: string };
+    | {
+        recordingId: string;
+        owner: string;
+        collectionId?: string;
+        sessionId?: string | null;
+        error: string;
+        fileRetained?: boolean;
+        stage?: LocalRecordingStage;
+      };
   'local-recording-failed': RecordingFailure | LocalRecordingFailure;
   'local-recording-started': Pick<LocalRecordingStarted, 'recordingId'>;
   'windows-available': AvailableWindows;
@@ -263,6 +271,9 @@ export interface ProcessingResult {
   indexStatus?: string | null;
 }
 export interface LocalRecording extends RecordingIdentity {
+  busy?: boolean;
+  retryable?: boolean;
+  fileRetained?: boolean;
   stage: LocalRecordingStage;
   durationSeconds: number | null;
   partial: boolean;
@@ -273,7 +284,7 @@ export interface LocalRecording extends RecordingIdentity {
 }
 export interface ProcessingComplete extends RecordingIdentity {
   result: ProcessingResult;
-  fileRetained: boolean;
+  fileRetained?: boolean;
 }
 export interface RecordingFailure extends RecordingIdentity {
   error: string;
@@ -300,6 +311,7 @@ export interface RelayRecordingOptions {
   uploadToken: string;
 }
 export interface RelayRecordingResult {
+  fileRetained?: boolean;
   recordingId: string;
   status: 'accepted' | 'complete';
   result?: ProcessingResult | null;
@@ -407,6 +419,7 @@ export interface ManagedTokenRequest {
   purpose: 'recording-delivery';
 }
 export interface ManagedProcessingComplete {
+  fileRetained?: boolean;
   recordingId: string;
   owner: string;
   result: ProcessingResult;
@@ -433,6 +446,7 @@ export interface ManagedRecordingReady {
   finalizedOnShutdown: boolean;
 }
 export interface ManagedRecordingFailure {
+  fileRetained?: boolean;
   recordingId: string;
   owner?: string;
   errorCode: string;
@@ -441,6 +455,8 @@ export interface ManagedRecordingFailure {
   retrying?: boolean;
 }
 export interface ManagedRecording {
+  busy?: boolean;
+  fileRetained?: boolean;
   partial: boolean;
   partialReason: string | null;
   /** Present while this recorder process has a delivery estimate. */
@@ -485,6 +501,10 @@ export type RecordingResolution = '720p' | '1080p';
 /** Ignore codes not recognized by your application. */
 export interface RecordingNotice {
   code:
+    | 'SYSTEM_OVERLOADED'
+    | 'LOW_BATTERY'
+    | 'BATTERY_STOPPED'
+    | 'INSUFFICIENT_BATTERY'
     | 'LOW_STORAGE'
     | 'STORAGE_STOPPED'
     | 'MIC_SILENT'
@@ -496,6 +516,7 @@ export interface RecordingNotice {
   recordingId: string;
   sessionId?: string;
   source?: string;
+  batteryPercent?: number;
   minutesLeft?: number;
   minutesIdle?: number;
 }
