@@ -17,6 +17,8 @@ import { RecorderInstaller } from './installer';
 /** Native rejection with a stable code (for example TARGET_NOT_FOUND). */
 export class CaptureCommandError extends Error {
   public readonly code: string;
+  public readonly details: Record<string, unknown>;
+  public readonly retryable?: boolean;
   constructor(result: unknown) {
     const detail =
       result && typeof result === 'object'
@@ -28,6 +30,16 @@ export class CaptureCommandError extends Error {
         : 'Recorder command failed'
     );
     this.name = 'CaptureCommandError';
+    this.details =
+      detail.details && typeof detail.details === 'object'
+        ? { ...(detail.details as Record<string, unknown>) }
+        : {};
+    this.retryable =
+      typeof this.details.retryable === 'boolean'
+        ? this.details.retryable
+        : typeof detail.retryable === 'boolean'
+          ? detail.retryable
+          : undefined;
     this.code = typeof detail.code === 'string' ? detail.code : 'UNKNOWN_ERROR';
   }
 }
@@ -129,9 +141,11 @@ export class BinaryManager extends EventEmitter {
       const event = msg;
       if (
         event.event === 'error' &&
-        ['INSTANCE_ALREADY_RUNNING', 'INSTANCE_LOCK_UNAVAILABLE'].includes(
-          String(event.payload?.code)
-        )
+        [
+          'INSTANCE_ALREADY_RUNNING',
+          'INSTANCE_LOCK_UNAVAILABLE',
+          'RECORDING_STATE_ERROR',
+        ].includes(String(event.payload?.code))
       ) {
         this.startupError = new CaptureCommandError(event.payload);
         this.stopHealthCheck();

@@ -4,6 +4,8 @@ import { BinaryManager } from '../src/capture/binaryManager';
 import { connect } from '../src';
 
 jest.mock('../src/capture/binaryManager', () => ({
+  CaptureCommandError: jest.requireActual('../src/capture/binaryManager')
+    .CaptureCommandError,
   BinaryManager: jest.fn().mockImplementation(() => {
     const manager = new (require('node:events').EventEmitter)();
     manager.start = jest.fn().mockResolvedValue(undefined);

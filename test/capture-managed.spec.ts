@@ -860,3 +860,248 @@ test('rejects ambiguous processing targets at runtime', async () => {
     client.waitForProcessing({ recordingId: 'r', sessionId: 's' } as any)
   ).rejects.toThrow('Exactly one');
 });
+
+test.each(['managed', 'session'] as const)(
+  'stop reaches native while %s start is pending',
+  async mode => {
+    const { client, manager } = setup({ sessionToken: 'live' });
+    let rejectStart!: (error: Error) => void;
+    manager.sendCommand.mockImplementation(async command => {
+      if (command === 'startRecording')
+        return new Promise((_resolve, reject) => {
+          rejectStart = reject;
+        });
+      if (command === 'stopRecording') {
+        rejectStart(new CaptureCommandError({ code: 'CAPTURE_INTERRUPTED' }));
+        return { recordingId: 'rec-one', status: 'ready' };
+      }
+    });
+    const starting =
+      mode === 'managed'
+        ? client.startRecording(start)
+        : client.startSession({ sessionId: 'live', channels: start.channels });
+    const rejected = expect(starting).rejects.toMatchObject({
+      code: 'CAPTURE_INTERRUPTED',
+    });
+    const stopping =
+      mode === 'managed' ? client.stopRecording() : client.stopSession();
+    await stopping;
+    await rejected;
+    expect(manager.sendCommand.mock.calls.map(([cmd]) => cmd)).toEqual([
+      'startRecording',
+      'stopRecording',
+    ]);
+    expect(client.isCapturing).toBe(false);
+  }
+);
+
+test.each(['INSUFFICIENT_BATTERY', 'NATIVE_START_FAILED', 'NETWORK_ERROR'])(
+  'preserves %s, retry details and permits another start',
+  async code => {
+    const { client, manager } = setup();
+    manager.sendCommand.mockRejectedValueOnce(
+      new CaptureCommandError({
+        code,
+        details: { retryable: true, batteryPercent: 5 },
+      })
+    );
+    await expect(client.startRecording(start)).rejects.toMatchObject({
+      code,
+      details: { retryable: true, batteryPercent: 5 },
+    });
+    await expect(client.startRecording(start)).resolves.toHaveProperty(
+      'recordingId'
+    );
+  }
+);
+
+test.each([
+  'SYSTEM_OVERLOADED',
+  'LOW_BATTERY',
+  'BATTERY_STOPPED',
+  'LIVE_UNAVAILABLE',
+])('forwards both %s notice edges and battery percentage', code => {
+  const { client, manager } = setup();
+  const listener = jest.fn();
+  client.on('recording-notice', listener);
+  for (const active of [true, false])
+    manager.emit('recording-notice', {
+      code,
+      active,
+      batteryPercent: 5,
+      recordingId: 'r',
+      severity: 'warning',
+    });
+  expect(
+    listener.mock.calls.map(([e]) => [e.active, e.batteryPercent])
+  ).toEqual([
+    [true, 5],
+    [false, 5],
+  ]);
+});
+
+test('busy relay retries the same token and preserves completed fileRetained false', async () => {
+  const { client, manager } = setup();
+  manager.sendCommand.mockRejectedValueOnce(
+    new CaptureCommandError({
+      code: 'RECORDING_BUSY',
+      details: { retryable: true },
+    })
+  );
+  manager.sendCommand.mockResolvedValueOnce({
+    recordingId: 'r',
+    status: 'complete',
+    result: { videoId: 'v' },
+    fileRetained: false,
+  });
+  const result = await client.relayRecording({
+    recordingId: 'r',
+    owner: 'alice',
+    uploadToken: 'fresh',
+  });
+  expect(result.fileRetained).toBe(false);
+  expect(manager.sendCommand.mock.calls.map(([, p]) => p.uploadToken)).toEqual([
+    'fresh',
+    'fresh',
+  ]);
+  expect(
+    await client.waitForProcessing({ recordingId: 'r', timeoutMs: 100 })
+  ).toMatchObject({ fileRetained: false });
+});
+
+test('native token error stops an in-flight refresh until explicit relay', async () => {
+  let provide!: (value: string) => void;
+  const provider = jest.fn(
+    () =>
+      new Promise<string>(resolve => {
+        provide = resolve;
+      })
+  );
+  const { client, manager } = setup({ getRecorderToken: provider });
+  await client.startRecording(start);
+  await client.stopRecording();
+  const listener = jest.fn();
+  client.on('recording-token-error', listener);
+  manager.emit('recording-token-needed', needed);
+  await tick();
+  const error = { ...needed, error: 'rejected', fileRetained: true };
+  manager.emit('recording-token-error', error);
+  provide('fresh');
+  await tick();
+  manager.emit('recording-token-needed', needed);
+  await tick();
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(listener).toHaveBeenCalledWith(error);
+  expect(
+    manager.sendCommand.mock.calls.filter(([c]) => c === 'relayRecording')
+  ).toHaveLength(0);
+  await client.relayRecording({
+    recordingId: 'rec-one',
+    owner: 'alice',
+    uploadToken: 'manual',
+  });
+  expect(manager.sendCommand).toHaveBeenLastCalledWith(
+    'relayRecording',
+    expect.objectContaining({ uploadToken: 'manual' })
+  );
+});
+
+test('busy listing and terminal retention survive listing and processing waits', async () => {
+  const { client, manager } = setup();
+  const jobs = [
+    {
+      recordingId: 'busy',
+      owner: 'alice',
+      stage: 'finalizing',
+      busy: true,
+      retryable: true,
+    },
+    {
+      recordingId: 'done',
+      owner: 'alice',
+      stage: 'complete',
+      result: { videoId: 'v' },
+      fileRetained: false,
+    },
+  ];
+  manager.sendCommand.mockResolvedValueOnce({ recordings: jobs });
+  expect(await client.listRecordings({ owner: 'alice' })).toEqual(jobs);
+  expect(
+    await client.waitForProcessing({ recordingId: 'done', timeoutMs: 100 })
+  ).toMatchObject({ fileRetained: false });
+  manager.sendCommand.mockRejectedValueOnce(
+    new CaptureCommandError({
+      code: 'RECORDINGS_UNAVAILABLE',
+      details: { retryable: true },
+    })
+  );
+  await expect(client.listRecordings({ owner: 'alice' })).rejects.toMatchObject(
+    { code: 'RECORDINGS_UNAVAILABLE', retryable: true }
+  );
+});
+
+test('concurrent clients keep distinct clientName identities and pre-init token listeners', async () => {
+  const a = setup({ clientName: 'app-a' }),
+    b = setup({ clientName: 'app-b' });
+  const seen = jest.fn();
+  a.client.on('recording-token-needed', seen);
+  a.manager.start.mockImplementation(async () => {
+    a.manager.emit('recording-token-needed', needed);
+  });
+  await Promise.all([a.client.getCapabilities(), b.client.getCapabilities()]);
+  expect(seen).toHaveBeenCalledWith(needed);
+  expect(a.manager.start).toHaveBeenCalledWith(
+    expect.objectContaining({ clientName: 'app-a' })
+  );
+  expect(b.manager.start).toHaveBeenCalledWith(
+    expect.objectContaining({ clientName: 'app-b' })
+  );
+});
+
+test.each([true, false])(
+  'terminal processing failure preserves fileRetained=%s and stops waiting',
+  async fileRetained => {
+    const { client, manager } = setup();
+    await client.startRecording(start);
+    await client.stopRecording();
+    const listener = jest.fn();
+    client.on('processing-failed', listener);
+    const failure = {
+      recordingId: 'rec-one',
+      owner: 'alice',
+      errorCode: 'PROCESSING_FAILED',
+      retryable: false,
+      fileRetained,
+    };
+    manager.emit('processing-failed', failure);
+    expect(listener).toHaveBeenCalledWith(failure);
+    await expect(
+      client.waitForProcessing({ recordingId: 'rec-one', timeoutMs: 100 })
+    ).rejects.toMatchObject({ code: 'PROCESSING_FAILED' });
+  }
+);
+
+test('exhausted busy retries preserve error and never ask for another token', async () => {
+  const provider = jest.fn().mockResolvedValue('fresh');
+  const { client, manager } = setup({ getRecorderToken: provider });
+  await client.startRecording(start);
+  await client.stopRecording();
+  manager.sendCommand.mockRejectedValue(
+    new CaptureCommandError({
+      code: 'RECORDING_BUSY',
+      details: { retryable: true },
+    })
+  );
+  await expect(
+    client.relayRecording({
+      recordingId: 'rec-one',
+      owner: 'alice',
+      uploadToken: 'fresh',
+    })
+  ).rejects.toMatchObject({ code: 'RECORDING_BUSY', retryable: true });
+  expect(
+    manager.sendCommand.mock.calls.filter(([c]) => c === 'relayRecording')
+  ).toHaveLength(3);
+  expect(provider).not.toHaveBeenCalled();
+  await client.shutdown({ waitForProcessing: false });
+});

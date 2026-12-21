@@ -1,6 +1,6 @@
 # Deferred recording migration
 
-SDK `0.4.3` on `release-0.4.3` selects binary `0.3.9` for macOS 13+, Windows x64 and Linux x64. This is a breaking change from `0.3.3-window.1`.
+SDK `0.4.3` selects capture binary `0.3.10` for macOS 13+, Windows x64 and Linux x64. This is a breaking change from `0.3.3-window.1`.
 
 `startLocalRecording()` is rejected by the new artifact. Tokenless local-only recording and local file paths are no longer its supported contract. Use `startRecording({owner, collectionId, uploadToken, channels})`; it authorizes a deferred server session before capture, without creating RTStreams. Connectivity is required at start. Stop automatically queues delivery.
 
@@ -97,7 +97,7 @@ client.on('recording-notice', notice => {
 const {notices} = await client.getNotices();
 ```
 
-Native rejections preserve `CaptureCommandError.code`: `INSUFFICIENT_STORAGE` means capture did not start; `INVALID_RESOLUTION` means choose 720p or 1080p. `INSTANCE_ALREADY_RUNNING` and `INSTANCE_LOCK_UNAVAILABLE` reject initialization and are also forwarded on `error`. They do not trigger an automatic restart loop. A live `local-recording-ready` or history entry exposes duration and partial status, without local paths or media metadata. The older tokenless result type remains only for legacy adapters.
+Native rejections preserve `CaptureCommandError.code`: `INSUFFICIENT_STORAGE` means capture did not start; `INVALID_RESOLUTION` means choose 720p or 1080p. Capture binary 0.3.10 allows several recorder processes under one OS account and no longer sends `INSTANCE_ALREADY_RUNNING` or `INSTANCE_LOCK_UNAVAILABLE`. Older binaries still do; the SDK rejects initialization with them, forwards them on `error`, and does not restart in a loop. Pass a stable `clientName` so recovery finds your recordings. A live `local-recording-ready` or history entry exposes duration and partial status, without local paths or media metadata. The older tokenless result type remains only for legacy adapters.
 
 Linux x64 requires Ubuntu 22.04 or newer, PipeWire (`libpipewire-0.3.so.0`) and xdg-desktop-portal with a ScreenCast backend. Linux ARM64 is not included. Binary 0.3.5 adds microphone-aware meeting detection and `meeting-ended`; events are forwarded by the SDK.
 
