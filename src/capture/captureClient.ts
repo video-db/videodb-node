@@ -12,6 +12,7 @@ import type {
   ManagedTokenRequest,
   ManagedRecordingFailure,
   RecordingStopResult,
+  RecordingReadyResult,
   RecorderCapabilities,
   SwitchWindowOptions,
   SetWindowEnabledOptions,
@@ -87,7 +88,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
 
   private initialization?: Promise<void>;
   private tokenProvider?: RecorderTokenProvider;
-  private tokenRefreshStopped = new Set<string>();
+  // Bumped on each recorder token error; requests made before it are dropped.
+  private tokenErrors = new Map<string, number>();
   private maxTokenRefreshAttempts: number;
   private tokenHashes = new Map<string, Set<string>>();
   private tokenTasks = new Map<string, Promise<void>>();
@@ -105,7 +107,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   private captureOperations: Promise<unknown> = Promise.resolve();
   private managedRecordingId: string | null = null;
   private managedStartedAt = 0;
-  private managedRefreshAttempts = new Map<string, number>();
+  // Automatic refreshes since the last listing or measured progress.
+  private refreshAttempts = new Map<string, number>();
   private managedTokenRequests = new Map<string, { submitted: boolean }>();
   private retryingRecordings = new Set<string>();
   private listingOperations: Promise<unknown> = Promise.resolve();
@@ -161,23 +164,27 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     return response;
   }
 
+  /**
+   * `operation` receives the pending start's settlement when the stop overlaps a start. The
+   * recorder runs that stop only after the start finishes, so its timeout starts from there.
+   */
   private async stopCapture<T>(
     mode: 'managed' | 'session',
-    operation: (starting: boolean) => Promise<T>
+    operation: (startSettled?: Promise<unknown>) => Promise<T>
   ): Promise<T> {
     // Let a start called in the same JS turn enter its serialized operation.
     await Promise.resolve();
     if (this.stoppingCapture) return this.stoppingCapture as Promise<T>;
     const starting = this.startingCapture;
     if (!starting || starting.mode !== mode)
-      return this.serializeCapture(() => operation(false));
+      return this.serializeCapture(() => operation());
     const startSettled = this.captureOperations;
     const stop = (async () => {
       if (!(await starting.sent)) {
         await startSettled;
-        return operation(false);
+        return operation();
       }
-      const result = await operation(true);
+      const result = await operation(startSettled);
       await startSettled;
       // A late start reply must not restore a recording already stopped.
       if (mode === 'managed') this.managedRecordingId = null;
@@ -232,11 +239,14 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       'recording-token-error',
       (event: RecordingIdentity & { owner?: string }) => {
         const stopRefresh = () => {
-          this.tokenRefreshStopped.add(event.recordingId);
+          this.tokenErrors.set(
+            event.recordingId,
+            this.tokenEpoch(event.recordingId) + 1
+          );
           const error = new CaptureCommandError({
             code: 'TOKEN_REFRESH_FAILED',
             message:
-              'Recorder rejected authorization; relay explicitly with a fresh token',
+              'Recorder rejected authorization; list recordings or relay with a fresh token',
           });
           this.outcomes.set(`recording:${event.recordingId}`, error);
           if (event.sessionId)
@@ -287,7 +297,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
           // A measured ETA means sending/server processing has begun with valid authorization.
           // Relay acceptance and an initial progress event with no ETA do not prove that.
           if (event.etaSeconds !== null && Number.isFinite(event.etaSeconds)) {
-            this.managedRefreshAttempts.delete(event.recordingId);
+            this.refreshAttempts.delete(event.recordingId);
             this.retryingRecordings.delete(event.recordingId);
           }
         });
@@ -347,6 +357,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
           if (name === 'processing-complete') {
             this.setOutcome(payload, payload as ProcessingComplete);
             this.tokenHashes.delete(payload.recordingId);
+            this.refreshAttempts.delete(payload.recordingId);
           } else if (
             name === 'local-recording-failed' ||
             name === 'recording-relay-failed'
@@ -369,8 +380,9 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
             const previous =
               this.tokenTasks.get(payload.recordingId) ?? Promise.resolve();
             const generation = this.lifecycleGeneration;
+            const epoch = this.tokenEpoch(payload.recordingId);
             const task = previous.then(() =>
-              this.supplyRecorderToken(payload, generation)
+              this.supplyRecorderToken(payload, generation, epoch)
             );
             this.tokenTasks.set(payload.recordingId, task);
             void task.finally(() => {
@@ -487,28 +499,40 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     this.processing.emit('change');
   }
 
+  private tokenEpoch(recordingId: string): number {
+    return this.tokenErrors.get(recordingId) ?? 0;
+  }
+
+  /** A restart or a later recorder token error supersedes this request. */
+  private tokenRequestStale(
+    recordingId: string,
+    generation: number,
+    epoch: number
+  ): boolean {
+    return (
+      generation !== this.lifecycleGeneration ||
+      this.tokenEpoch(recordingId) !== epoch
+    );
+  }
+
   private async supplyRecorderToken(
     identity: RecordingIdentity,
-    generation: number
+    generation: number,
+    epoch: number
   ): Promise<void> {
     try {
-      if (
-        generation !== this.lifecycleGeneration ||
-        this.tokenRefreshStopped.has(identity.recordingId)
-      )
+      if (this.tokenRequestStale(identity.recordingId, generation, epoch))
         return;
       const hashes =
         this.tokenHashes.get(identity.recordingId) ?? new Set<string>();
-      if (hashes.size >= this.maxTokenRefreshAttempts)
+      const attempts = this.refreshAttempts.get(identity.recordingId) ?? 0;
+      if (attempts >= this.maxTokenRefreshAttempts)
         throw new Error('Refresh limit');
       const token = await this.tokenProvider!({
         ...identity,
         forceRefresh: true,
       });
-      if (
-        generation !== this.lifecycleGeneration ||
-        this.tokenRefreshStopped.has(identity.recordingId)
-      )
+      if (this.tokenRequestStale(identity.recordingId, generation, epoch))
         return;
       if (token === null) {
         this.pendingRecordings.delete(identity.recordingId);
@@ -518,6 +542,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       if (!token?.trim()) throw new Error('Empty token');
       const hash = createHash('sha256').update(token).digest('hex');
       if (hashes.has(hash)) throw new Error('Cached token');
+      this.refreshAttempts.set(identity.recordingId, attempts + 1);
       hashes.add(hash);
       this.tokenHashes.set(identity.recordingId, hashes);
       await this.relayRecording({
@@ -530,10 +555,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
         (failure.retryable === true || failure.code === 'RECORDING_BUSY')
       )
         return;
-      if (
-        generation !== this.lifecycleGeneration ||
-        this.tokenRefreshStopped.has(identity.recordingId)
-      )
+      if (this.tokenRequestStale(identity.recordingId, generation, epoch))
         return;
       // Do not propagate provider/HTTP exceptions, which may contain credentials.
       const error =
@@ -595,7 +617,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     this.withManagedOwner(event, () => {
       if (name === 'processing-complete') {
         this.retryingRecordings.delete(event.recordingId);
-        this.managedRefreshAttempts.delete(event.recordingId);
+        this.refreshAttempts.delete(event.recordingId);
         this.outcomes.set(`recording:${event.recordingId}`, event);
         this.pendingRecordings.delete(event.recordingId);
         this.tokenHashes.delete(event.recordingId);
@@ -608,10 +630,11 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
         const request = { submitted: false };
         this.managedTokenRequests.set(event.recordingId, request);
         const generation = this.lifecycleGeneration;
+        const epoch = this.tokenEpoch(event.recordingId);
         const previous =
           this.tokenTasks.get(event.recordingId) ?? Promise.resolve();
         const task = previous.then(() =>
-          this.supplyManagedToken(event, generation, request)
+          this.supplyManagedToken(event, generation, epoch, request)
         );
         this.tokenTasks.set(event.recordingId, task);
         void task.finally(() => {
@@ -626,27 +649,20 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   private async supplyManagedToken(
     event: ManagedTokenRequest,
     generation: number,
+    epoch: number,
     request: { submitted: boolean }
   ): Promise<void> {
     try {
-      if (
-        generation !== this.lifecycleGeneration ||
-        this.tokenRefreshStopped.has(event.recordingId)
-      )
-        return;
+      if (this.tokenRequestStale(event.recordingId, generation, epoch)) return;
       const outcome = this.outcomes.get(`recording:${event.recordingId}`);
       if (outcome && !(outcome instanceof Error)) return;
       const hashes =
         this.tokenHashes.get(event.recordingId) ?? new Set<string>();
-      const attempts = this.managedRefreshAttempts.get(event.recordingId) ?? 0;
+      const attempts = this.refreshAttempts.get(event.recordingId) ?? 0;
       if (attempts >= this.maxTokenRefreshAttempts)
         throw new Error('Refresh limit');
       const token = await this.tokenProvider!({ ...event, forceRefresh: true });
-      if (
-        generation !== this.lifecycleGeneration ||
-        this.tokenRefreshStopped.has(event.recordingId)
-      )
-        return;
+      if (this.tokenRequestStale(event.recordingId, generation, epoch)) return;
       if (token === null) {
         this.pendingRecordings.delete(event.recordingId);
         this.processing.emit('change');
@@ -655,7 +671,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       if (!token?.trim()) throw new Error('Empty token');
       const hash = createHash('sha256').update(token).digest('hex');
       if (hashes.has(hash)) throw new Error('Cached token');
-      this.managedRefreshAttempts.set(event.recordingId, attempts + 1);
+      this.refreshAttempts.set(event.recordingId, attempts + 1);
       hashes.add(hash);
       this.tokenHashes.set(event.recordingId, hashes);
       request.submitted = true;
@@ -670,11 +686,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
         (failure.retryable === true || failure.code === 'RECORDING_BUSY')
       )
         return;
-      if (
-        generation !== this.lifecycleGeneration ||
-        this.tokenRefreshStopped.has(event.recordingId)
-      )
-        return;
+      if (this.tokenRequestStale(event.recordingId, generation, epoch)) return;
       this.managedFailure({ ...event, errorCode: 'TOKEN_REFRESH_FAILED' });
       this.emit('recording-token-error', {
         recordingId: event.recordingId,
@@ -783,16 +795,36 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     }, 'managed');
   }
 
-  /** Resolves on readiness; use waitForProcessing for the video result. */
+  /** A stop queued behind a pending start is timed from when that start settles. */
+  private sendStop<T>(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+    startSettled?: Promise<unknown>
+  ): Promise<T> {
+    return startSettled
+      ? this.binaryManager.sendCommand<T>(
+          'stopRecording',
+          params,
+          timeoutMs,
+          startSettled
+        )
+      : this.binaryManager.sendCommand<T>('stopRecording', params, timeoutMs);
+  }
+
+  /**
+   * Resolves on readiness; use waitForProcessing for the video result. A stop that ends capture
+   * before any media was recorded resolves `{ status: 'cancelled' }`: nothing is delivered.
+   * During a pending start the timeout counts from when the start settles.
+   */
   public stopRecording(
     options: { uploadToken?: string; timeoutMs?: number } = {}
   ): Promise<RecordingStopResult> {
-    return this.stopCapture('managed', async starting => {
-      if (!this.managedRecordingId && !starting)
+    return this.stopCapture('managed', async startSettled => {
+      if (!this.managedRecordingId && !startSettled)
         throw new Error('No managed recording is active');
       const timeoutMs =
         options.timeoutMs ??
-        (starting
+        (startSettled
           ? 155_000
           : Math.max(
               155_000,
@@ -802,15 +834,31 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
         throw new Error('timeoutMs must be positive');
       try {
-        const ready = await this.binaryManager.sendCommand<RecordingStopResult>(
-          'stopRecording',
+        const reply = await this.sendStop<
+          | RecordingReadyResult
+          | { status: 'stopped'; recordingId?: string; sessionId?: string }
+        >(
           options.uploadToken === undefined
             ? {}
             : { uploadToken: options.uploadToken },
-          timeoutMs
+          timeoutMs,
+          startSettled
         );
+        if (reply.status !== 'stopped') {
+          this.managedRecordingId = null;
+          return reply;
+        }
+        // Nothing was recorded. A start that already replied supplied the real ID.
+        if (startSettled) await startSettled;
+        const recordingId = reply.recordingId ?? this.managedRecordingId;
         this.managedRecordingId = null;
-        return ready;
+        if (recordingId) this.pendingRecordings.delete(recordingId);
+        this.processing.emit('change');
+        return {
+          status: 'cancelled',
+          ...(recordingId ? { recordingId } : {}),
+          ...(reply.sessionId ? { sessionId: reply.sessionId } : {}),
+        };
       } catch (error) {
         if (
           error instanceof CaptureCommandError &&
@@ -822,7 +870,10 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     });
   }
 
-  /** Owner-scoped history; listing adopts retained jobs and requests tokens to resume delivery. */
+  /**
+   * Owner-scoped history; listing adopts retained jobs and requests tokens to resume delivery,
+   * including after `recording-token-error`. Each listing starts a fresh automatic refresh budget.
+   */
   public listRecordings(options: {
     owner: string;
   }): Promise<ManagedRecording[]> {
@@ -841,6 +892,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
         for (const job of recordings) {
           if (job.owner !== options.owner) continue;
           this.managedOwners.set(job.recordingId, job.owner);
+          this.refreshAttempts.delete(job.recordingId);
           adopted.add(job.recordingId);
           if (job.stage === 'complete' && job.result) {
             this.outcomes.set(`recording:${job.recordingId}`, {
@@ -873,14 +925,19 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     return operation;
   }
 
-  /** Lists durable jobs for this API environment; does not relay them. */
+  /**
+   * Lists durable jobs for this API environment; does not relay them. The recorder then asks
+   * for tokens it needs; each listing starts a fresh automatic refresh budget.
+   */
   public async listLocalRecordings(): Promise<LocalRecording[]> {
     await this.ensureInitialized();
     const result = await this.binaryManager.sendCommand<{
       recordings: LocalRecording[];
     }>('listLocalRecordings');
-    for (const job of result.recordings)
+    for (const job of result.recordings) {
       this.recordingSessions.set(job.recordingId, job.sessionId);
+      this.refreshAttempts.delete(job.recordingId);
+    }
     return result.recordings;
   }
 
@@ -903,7 +960,6 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       throw new Error('Matching owner is required for managed relay');
     if (options.owner)
       this.managedOwners.set(options.recordingId, options.owner);
-    this.tokenRefreshStopped.delete(options.recordingId);
     this.pendingRecordings.add(options.recordingId);
     this.retryingRecordings.delete(options.recordingId);
     this.outcomes.delete(`recording:${options.recordingId}`);
@@ -1426,10 +1482,14 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
    * Stop the current capture session
    */
   public stopSession(): Promise<void> {
-    return this.stopCapture('session', () => this.stopSessionInternal());
+    return this.stopCapture('session', startSettled =>
+      this.stopSessionInternal(startSettled)
+    );
   }
 
-  private async stopSessionInternal(): Promise<void> {
+  private async stopSessionInternal(
+    startSettled?: Promise<unknown>
+  ): Promise<void> {
     if (this.managedRecordingId)
       throw new Error('Use stopRecording for managed capture');
     if (this.localRecordingId)
@@ -1446,12 +1506,10 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       return;
     }
 
-    await this.binaryManager.sendCommand(
-      'stopRecording',
-      {
-        sessionId: this.currentSessionId,
-      },
-      155_000
+    await this.sendStop(
+      { sessionId: this.currentSessionId },
+      155_000,
+      startSettled
     );
 
     this.currentSessionId = null;
