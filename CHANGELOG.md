@@ -21,6 +21,8 @@ Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux,
 
 ### Changed
 
+- **Local uploads go straight to S3 when the server offers it.** Big files are sent in parts. Timelines over 100 KB, LUT files and `generateText()` prompts over 250 KB go the same way, and a LUT is uploaded only once. Older servers still get the form upload.
+
 - **Preserve audio on video format changes.** Recorder 0.3.9 preserves full audio through stop when a video format change affects decoding. Such recordings have `partial: true` and `partialReason: "video_format_changed"`, with video held at the last good picture; this no longer means the recording failed. `video_dropout` is a new partial reason for video ending early. Preserve unknown reason strings. Partial media is distinct from delivery failure; wait for `processing-complete` to confirm ingestion.
 
 - **Microphone-only permissions.** Recorder 0.3.8 no longer requires Screen Recording on macOS or a saved screen-share grant on Linux for microphone-only recording. macOS system audio still requires Screen Recording; microphone-only recording without it has no echo cancellation. Windows behavior is unchanged.

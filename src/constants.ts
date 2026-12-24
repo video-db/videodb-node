@@ -26,6 +26,8 @@ export const ApiPath = {
   thumbnail: 'thumbnail',
   thumbnails: 'thumbnails',
   upload_url: 'upload_url',
+  parts: 'parts',
+  complete: 'complete',
   transcription: 'transcription',
   index: 'index',
   search: 'search',
