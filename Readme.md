@@ -289,8 +289,6 @@ Contributions are what make the open source community such an amazing place to b
 [website-shield]: https://img.shields.io/website?url=https%3A%2F%2Fvideodb.io%2F&style=for-the-badge&label=videodb.io
 [website-url]: https://videodb.io/
 
-### Local capture lifecycle
+### Desktop capture
 
-For macOS local recording, fresh recorder tokens, relay, and recovery, see the [CaptureClient integration guide](docs/capture-local-recording.md).
-
-For authorized deferred macOS capture without RTStreams, window pickers, and automatic delivery, see [the managed capture migration](docs/capture-offline.md).
+Record the screen, microphone and system audio on macOS, Windows and Linux (preview). See the [capture guide](docs/capture.md) for live sessions, recording without a live session, recovery and events.

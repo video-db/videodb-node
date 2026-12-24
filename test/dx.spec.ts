@@ -3,6 +3,11 @@
  * V2 shot text, SearchResponse chaining, poll retries and timeouts, uploads.
  * Server-paced polling (retry_after / max_wait) and JobTimeoutError.
  */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import axios from 'axios';
 import { connect } from '@/index';
 import { Video } from '@/core/video';
@@ -12,7 +17,13 @@ import { GenerationJob } from '@/core/job';
 import { Understanding } from '@/core/understanding';
 import { HeyGenConfig } from '@/types/generation';
 import { PollSchedule } from '@/utils/poll';
-import { Lut } from '@/core/editor';
+import {
+  Clip,
+  EditorTextAsset,
+  EditorTimeline,
+  Lut,
+  Track,
+} from '@/core/editor';
 import { RTStream } from '@/core/rtstream';
 import { WebSocketConnection } from '@/core/websocket';
 import { WebSocketServer } from 'ws';
@@ -384,6 +395,339 @@ describe('uploads', () => {
     expect(err.message).toBe(
       'VideoDB Error: File not found: /nope/missing.mp4'
     );
+  });
+});
+
+describe('upload methods', () => {
+  type Call = {
+    method: string;
+    path: string;
+    query: URLSearchParams;
+    headers: IncomingHttpHeaders;
+    body: Buffer;
+    json: () => Record<string, unknown>;
+  };
+  type Reply = { status?: number; data?: unknown };
+
+  let server: Server;
+  let origin: string;
+  let dir: string;
+  let calls: Call[];
+  /** What the server answers, by `METHOD /path`; anything else is an empty success. */
+  let replies: Record<string, (call: Call) => Reply>;
+
+  const conn = () => connect({ apiKey: 'sk-test', baseUrl: origin });
+  const file = (name: string, content: string | Buffer) => {
+    const path = join(dir, name);
+    writeFileSync(path, content);
+    return path;
+  };
+  const sent = (route: string) =>
+    calls.filter(c => `${c.method} ${c.path}` === route);
+  const routes = () => calls.map(c => `${c.method} ${c.path}`);
+
+  const INSTRUCTIONS = 'GET /collection/default/upload_url';
+  const REGISTER = 'POST /collection/default/upload';
+  const putReply = (id = 'local-1') => ({
+    data: {
+      method: 'PUT',
+      upload_url: `${origin}/s3/${id}?sig=1`,
+      upload_id: id,
+      headers: { 'x-amz-meta-some_key': 'v' },
+    },
+  });
+  const legacyReply = () => ({ data: { upload_url: `${origin}/gcs/f` } });
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const url = new URL(req.url!, origin);
+        const body = Buffer.concat(chunks);
+        const call: Call = {
+          method: req.method!,
+          path: url.pathname,
+          query: url.searchParams,
+          headers: req.headers,
+          body,
+          json: () => JSON.parse(body.toString()),
+        };
+        calls.push(call);
+        const reply = replies[`${call.method} ${call.path}`]?.(call) ?? {};
+        res.statusCode = reply.status ?? 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            success: res.statusCode < 400,
+            data: reply.data ?? {},
+          })
+        );
+      });
+    });
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    dir = mkdtempSync(join(tmpdir(), 'videodb-upload-'));
+  });
+
+  afterAll(async () => {
+    rmSync(dir, { recursive: true, force: true });
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+  });
+
+  beforeEach(() => {
+    calls = [];
+    replies = { [REGISTER]: () => ({ data: { id: 'm-1' } }) };
+    (axios.create as jest.Mock).mockImplementation(
+      jest.requireActual('axios').create
+    );
+  });
+
+  it('PUTs a local file and registers it by upload ID', async () => {
+    replies[INSTRUCTIONS] = () => putReply();
+    // Over 10 MB, the limit some HTTP layers put on a body.
+    const content = Buffer.alloc(11 * 1024 * 1024, 'v');
+    const video = await conn().uploadFile('default', {
+      filePath: file('clip.one.mp4', content),
+    });
+    expect((video as Video).id).toBe('m-1');
+
+    const [ask] = sent(INSTRUCTIONS);
+    expect(ask.headers['x-upload-methods']).toBe('PUT, POST, MULTIPART');
+    expect(ask.query.get('name')).toBe('clip.one');
+    expect(ask.query.get('size')).toBe(String(content.length));
+
+    const [put] = sent('PUT /s3/local-1');
+    expect(put.body.equals(content)).toBe(true);
+    expect(put.headers['content-length']).toBe(String(content.length));
+    expect(put.headers['transfer-encoding']).toBeUndefined();
+    expect(put.headers['content-type']).toBeUndefined();
+    expect(put.headers['x-amz-meta-some_key']).toBe('v');
+    expect(put.headers['x-access-token']).toBeUndefined();
+
+    expect(sent(REGISTER)[0].json()).toEqual({
+      upload_id: 'local-1',
+      name: 'clip.one',
+    });
+  });
+
+  it('falls back to a form POST when the server returns a bare link', async () => {
+    replies[INSTRUCTIONS] = legacyReply;
+    await conn().uploadFile('default', {
+      filePath: file('old.mp4', 'old-bytes'),
+      name: 'My clip',
+    });
+    const [post] = sent('POST /gcs/f');
+    expect(post.headers['content-type']).toMatch(/^multipart\/form-data/);
+    expect(post.body.toString()).toContain('name="file"; filename="My clip"');
+    expect(post.body.toString()).toContain('old-bytes');
+    expect(post.headers['x-access-token']).toBeUndefined();
+    expect(sent(REGISTER)[0].json()).toEqual({
+      url: `${origin}/gcs/f`,
+      name: 'My clip',
+    });
+  });
+
+  it('sends the given form fields before the file', async () => {
+    replies[INSTRUCTIONS] = () => ({
+      data: {
+        method: 'POST',
+        upload_url: `${origin}/gcs/f`,
+        fields: { success_action_status: '201' },
+      },
+    });
+    await conn().uploadFile('default', { filePath: file('f.mp4', 'bytes') });
+    const form = sent('POST /gcs/f')[0].body.toString();
+    expect(form).toContain('name="success_action_status"');
+    expect(form.indexOf('201')).toBeLessThan(form.indexOf('name="file"'));
+  });
+
+  it('does not register a file that was refused', async () => {
+    replies[INSTRUCTIONS] = () => putReply();
+    replies['PUT /s3/local-1'] = () => ({ status: 403 });
+    const err = await conn()
+      .uploadFile('default', { filePath: file('no.mp4', 'x') })
+      .catch(e => e);
+    expect(err).toBeInstanceOf(VideodbError);
+    expect(err.message).toContain('Upload failed');
+    expect(sent(REGISTER)).toHaveLength(0);
+  });
+
+  it('refuses a method it does not know', async () => {
+    replies[INSTRUCTIONS] = () => ({ data: { method: 'TUS' } });
+    await expect(
+      conn().uploadFile('default', { filePath: file('t.mp4', 'x') })
+    ).rejects.toThrow('Unsupported upload method: TUS');
+  });
+
+  describe('MULTIPART', () => {
+    const content = 'aaaabbbbccccddddee'; // 5 parts of 4 bytes, the last one short
+    const soon = () => new Date(Date.now() + 3600_000).toISOString();
+    const link = (n: number, version = 1, expires_at = soon()) => ({
+      part_number: n,
+      url: `${origin}/s3/part/${n}/v${version}`,
+      expires_at,
+    });
+    const plan = (parts: unknown[]) => () => ({
+      data: {
+        method: 'MULTIPART',
+        upload_id: 'local-9',
+        part_size: 4,
+        part_count: 5,
+        parts,
+      },
+    });
+    const freshLinks = (call: Call) => ({
+      data: {
+        parts: (call.json().part_numbers as number[]).map(n => link(n, 2)),
+      },
+    });
+    const partBodies = () =>
+      Object.fromEntries(
+        calls
+          .filter(c => c.path.startsWith('/s3/part/'))
+          .map(c => [c.path.slice('/s3/part/'.length), c.body.toString()])
+      );
+    const uploadBig = () =>
+      conn().uploadFile('default', { filePath: file('big.mp4', content) });
+
+    it('sends every part, asks for missing links, completes, then registers', async () => {
+      replies[INSTRUCTIONS] = plan([link(1), link(2)]);
+      replies['POST /upload/local-9/parts'] = freshLinks;
+      await uploadBig();
+      expect(partBodies()).toEqual({
+        '1/v1': 'aaaa',
+        '2/v1': 'bbbb',
+        '3/v2': 'cccc',
+        '4/v2': 'dddd',
+        '5/v2': 'ee',
+      });
+      // Missing links come in batches as big as the first one, each asked for once.
+      const asked = sent('POST /upload/local-9/parts').map(
+        c => c.json().part_numbers as number[]
+      );
+      expect(asked.map(a => a.length).sort()).toEqual([1, 2]);
+      expect(asked.flat().sort()).toEqual([3, 4, 5]);
+      expect(routes().slice(-2)).toEqual([
+        'POST /upload/local-9/complete',
+        REGISTER,
+      ]);
+      expect(sent(REGISTER)[0].json()).toEqual({
+        upload_id: 'local-9',
+        name: 'big',
+      });
+    });
+
+    it('replaces expiring and refused links and retries a 5xx', async () => {
+      const expired = new Date(Date.now() + 60_000).toISOString();
+      replies[INSTRUCTIONS] = plan([
+        link(1),
+        link(2, 1, expired),
+        link(3),
+        link(4),
+        link(5),
+      ]);
+      replies['POST /upload/local-9/parts'] = freshLinks;
+      replies['PUT /s3/part/1/v1'] = () => ({ status: 403 });
+      replies['PUT /s3/part/3/v1'] = () => ({
+        status: sent('PUT /s3/part/3/v1').length === 1 ? 503 : 200,
+      });
+      await uploadBig();
+      expect(sent('PUT /s3/part/1/v2')).toHaveLength(1);
+      expect(sent('PUT /s3/part/2/v1')).toHaveLength(0);
+      expect(sent('PUT /s3/part/2/v2')).toHaveLength(1);
+      expect(sent('PUT /s3/part/3/v1')).toHaveLength(2);
+      expect(sent(REGISTER)).toHaveLength(1);
+    });
+
+    it('cancels the upload when a part fails', async () => {
+      replies[INSTRUCTIONS] = plan([1, 2, 3, 4, 5].map(n => link(n)));
+      replies['PUT /s3/part/2/v1'] = () => ({ status: 400 });
+      const err = await uploadBig().catch(e => e);
+      expect(err).toBeInstanceOf(VideodbError);
+      expect(routes().at(-1)).toBe('DELETE /upload/local-9');
+      expect(sent('POST /upload/local-9/complete')).toHaveLength(0);
+      expect(sent(REGISTER)).toHaveLength(0);
+    });
+  });
+
+  const timelineWith = (text: string, lut?: Lut) => {
+    const timeline = new EditorTimeline(conn());
+    const track = new Track();
+    track.addClip(
+      0,
+      new Clip({ asset: new EditorTextAsset({ text }), duration: 1, lut })
+    );
+    timeline.addTrack(track);
+    return timeline;
+  };
+  const BIG = 'x'.repeat(110 * 1024);
+
+  it('sends a timeline over 100 KB by upload ID, or by URL to an old server', async () => {
+    replies['POST /editor'] = () => ({ data: { stream_url: 'https://s' } });
+    replies[INSTRUCTIONS] = () => putReply();
+    const timeline = timelineWith(BIG);
+    await expect(timeline.generateStream()).resolves.toBe('https://s');
+    expect(sent('PUT /s3/local-1')[0].json()).toEqual(
+      JSON.parse(JSON.stringify(timeline.toJSON()))
+    );
+
+    replies[INSTRUCTIONS] = legacyReply;
+    await timeline.generateStream();
+    await timelineWith('small').generateStream();
+    const bodies = sent('POST /editor').map(c => c.json());
+    expect(bodies.slice(0, 2)).toEqual([
+      { timeline_upload_id: 'local-1' },
+      { timeline_url: `${origin}/gcs/f` },
+    ]);
+    expect(Object.keys(bodies[2])).toEqual(['timeline']);
+    expect(sent(INSTRUCTIONS)).toHaveLength(2);
+  });
+
+  it('sends a LUT by upload ID and uploads it once', async () => {
+    replies[INSTRUCTIONS] = () => putReply('local-lut');
+    const path = file('grade.cube', 'LUT_3D_SIZE 2');
+    const lut = new Lut({ src: path, intensity: 0.5 });
+    const timeline = timelineWith('hi', lut);
+    timeline.lut = lut;
+    await timeline.generateStream();
+    await timeline.generateStream();
+    expect(sent('PUT /s3/local-lut').map(c => c.body.toString())).toEqual([
+      'LUT_3D_SIZE 2',
+    ]);
+    const wire = { upload_id: 'local-lut', intensity: 0.5 };
+    for (const call of sent('POST /editor')) {
+      const { timeline: body } = call.json() as {
+        timeline: { lut: unknown; tracks: any[] };
+      };
+      expect(body.lut).toEqual(wire);
+      expect(body.tracks[0].clips[0].clip.lut).toEqual(wire);
+    }
+    expect(sent('POST /editor')).toHaveLength(2);
+    expect(lut.src).toBe(path);
+
+    replies[INSTRUCTIONS] = legacyReply;
+    const old = new Lut({ src: path });
+    await expect(old.upload(conn())).resolves.toBe(`${origin}/gcs/f`);
+    expect(old.toJSON()).toEqual({ src: `${origin}/gcs/f`, intensity: 1 });
+  });
+
+  it('sends a prompt over 250 KB by upload ID, or by URL to an old server', async () => {
+    replies[INSTRUCTIONS] = () => putReply('local-p');
+    const coll = new Collection(conn().vhttp, { id: 'default' } as never);
+    const prompt = 'é'.repeat(130 * 1024);
+    await coll.generateText(prompt);
+    expect(sent('PUT /s3/local-p')[0].body.toString()).toBe(prompt);
+    replies[INSTRUCTIONS] = legacyReply;
+    await coll.generateText(prompt);
+    const rest = { model_name: 'basic', response_type: 'text' };
+    expect(
+      sent('POST /collection/default/generate/text').map(c => c.json())
+    ).toEqual([
+      { ...rest, prompt_upload_id: 'local-p' },
+      { ...rest, prompt_url: `${origin}/gcs/f` },
+    ]);
   });
 });
 
