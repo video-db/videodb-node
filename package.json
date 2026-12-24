@@ -37,10 +37,7 @@
     "docs:html": "rm -rf ./docs-html && typedoc --tsconfig tsconfig.build.json --out docs-html --entryPoints ./src/ --entryPointStrategy expand --excludePrivate",
     "docs:serve": "npm run docs:html && npx serve docs-html",
     "prepublishOnly": "npm run build",
-    "typecheck:tests": "tsc -p tsconfig.typetests.json",
-    "test:capture:dev": "npm run build && node test/capture-dev.cjs --record",
-    "test:capture:offline": "npm run build && node test/capture-offline.cjs --record",
-    "test:capture:managed": "npm run build && node test/capture-managed.cjs --record"
+    "typecheck:tests": "tsc -p tsconfig.typetests.json"
   },
   "binaryConfig": {
     "baseUrl": "https://artifacts.videodb.io/capture",
