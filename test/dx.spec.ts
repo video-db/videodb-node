@@ -36,6 +36,7 @@ import {
   VideodbError,
 } from '@/utils/error';
 import type { HttpClient } from '@/utils/httpClient';
+import { getUploadUrl, uploadBytes } from '@/utils/upload';
 
 jest.mock('axios', () => {
   const actual = jest.requireActual('axios');
@@ -711,6 +712,38 @@ describe('upload methods', () => {
     const old = new Lut({ src: path });
     await expect(old.upload(conn())).resolves.toBe(`${origin}/gcs/f`);
     expect(old.toJSON()).toEqual({ src: `${origin}/gcs/f`, intensity: 1 });
+  });
+
+  it('Lut.upload() returns a URL even when the server offers upload IDs', async () => {
+    const warn = jest.spyOn(process, 'emitWarning').mockImplementation();
+    replies[INSTRUCTIONS] = call =>
+      call.headers['x-upload-methods'] ? putReply() : legacyReply();
+    const lut = new Lut({ src: file('grade2.cube', 'LUT_3D_SIZE 2') });
+    await expect(lut.upload(conn())).resolves.toBe(`${origin}/gcs/f`);
+    expect(lut.toJSON()).toEqual({ src: `${origin}/gcs/f`, intensity: 1 });
+    expect(sent('POST /gcs/f')[0].body.toString()).toContain('LUT_3D_SIZE 2');
+    expect(sent('POST /gcs/f')[0].headers['x-access-token']).toBeUndefined();
+    warn.mockRestore();
+  });
+
+  it('keeps the old upload helpers, each warning once', async () => {
+    const warn = jest.spyOn(process, 'emitWarning').mockImplementation();
+    replies[INSTRUCTIONS] = legacyReply;
+    const { vhttp } = conn();
+    const url = `${origin}/gcs/f`;
+    for (let i = 0; i < 2; i++) {
+      await expect(getUploadUrl(vhttp, 'default')).resolves.toBe(url);
+      await expect(
+        uploadBytes(vhttp, 'bytes', 'a.txt', undefined, 'default')
+      ).resolves.toBe(url);
+    }
+    expect(sent('POST /gcs/f')[0].body.toString()).toContain('bytes');
+    expect(sent(INSTRUCTIONS)[1].query.get('name')).toBe('a.txt');
+    expect(warn.mock.calls.map(([message]) => message)).toEqual([
+      expect.stringMatching(/^getUploadUrl.*0\.5\.0/),
+      expect.stringMatching(/^uploadBytes.*0\.5\.0/),
+    ]);
+    warn.mockRestore();
   });
 
   it('sends a prompt over 250 KB by upload ID, or by URL to an old server', async () => {

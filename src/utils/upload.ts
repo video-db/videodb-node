@@ -1,11 +1,12 @@
 import { ApiPath } from '@/constants';
 import type { UploadConfig } from '@/types/collection';
 import type {
+  GetUploadUrl,
   MediaResponse,
   UploadInstructions,
   UploadPart,
 } from '@/types/response';
-import { sleep } from '@/utils';
+import { deprecate, sleep } from '@/utils';
 import { VdbBaseError, VideodbError } from '@/utils/error';
 import { Video } from '@/core/video';
 import { Audio } from '@/core/audio';
@@ -293,6 +294,62 @@ export const uploadContent = async (
   } catch (err) {
     throw uploadError('Error while uploading content', err);
   }
+};
+
+/**
+ * Upload in-memory content with a form POST and return its URL.
+ * Mirrors `videodb._upload.upload_bytes`.
+ */
+export const uploadForUrl = async (
+  http: HttpClient,
+  content: string | Buffer,
+  name: string,
+  contentType: string,
+  collectionId: string
+): Promise<string> => {
+  // Without upload methods in the request, the server returns a bare form-POST link.
+  const res = await http.get<GetUploadUrl>(
+    [collection, collectionId, upload_url],
+    { params: { name } }
+  );
+  const url = res.data.uploadUrl;
+  try {
+    const form = new FormData();
+    form.append('file', content, { filename: name, contentType });
+    await axios.post(url, form, {
+      headers: form.getHeaders(),
+      maxRedirects: 0,
+    });
+  } catch (err) {
+    throw uploadError('Error while uploading content', err);
+  }
+  return url;
+};
+
+/** @deprecated Use `Collection.uploadFile()`. Removed in 0.5.0. */
+export const getUploadUrl = async (
+  http: HttpClient,
+  collectionId: string
+): Promise<string> => {
+  deprecate('getUploadUrl() is deprecated and is removed in videodb 0.5.0.');
+  const res = await http.get<GetUploadUrl>([
+    collection,
+    collectionId,
+    upload_url,
+  ]);
+  return res.data.uploadUrl;
+};
+
+/** @deprecated Use `Collection.uploadFile()`. Removed in 0.5.0. */
+export const uploadBytes = async (
+  http: HttpClient,
+  content: string | Buffer,
+  name: string,
+  contentType: string = 'application/octet-stream',
+  collectionId?: string
+): Promise<string> => {
+  deprecate('uploadBytes() is deprecated and is removed in videodb 0.5.0.');
+  return uploadForUrl(http, content, name, contentType, collectionId ?? '');
 };
 
 /** Upload a local file as the server instructs and return how to refer to it. */

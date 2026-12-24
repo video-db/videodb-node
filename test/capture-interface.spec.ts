@@ -80,6 +80,21 @@ test('native start rejection leaves the client able to retry', async () => {
   );
 });
 
+test('a start while active rejects like the recorder, and works after a rejected stop', async () => {
+  const { client, manager } = setup();
+  manager.sendCommand.mockResolvedValue({ sessionId: 'session' });
+  await client.startSession(config);
+  const busy = await client.startSession(config).catch(e => e);
+  expect(JSON.parse(busy.message).code).toBe('BUSY');
+  manager.sendCommand.mockRejectedValueOnce(
+    new CaptureCommandError({ code: 'INVALID_TOKEN' })
+  );
+  await expect(client.stopSession()).rejects.toThrow('INVALID_TOKEN');
+  await expect(client.startSession(config)).resolves.toEqual({
+    sessionId: 'session',
+  });
+});
+
 test('exposes advertised capabilities without guessing for older binaries or sharing mutable arrays', async () => {
   const { client, manager } = setup({
     managedDeferredRecording: true,

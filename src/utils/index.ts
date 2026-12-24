@@ -146,6 +146,15 @@ export const playStream = (url: string) => {
 export const sleep = (ms: number): Promise<void> =>
   new Promise(resolve => setTimeout(resolve, ms));
 
+const deprecations = new Set<string>();
+
+/** Emit a DeprecationWarning, once per process for each message. */
+export const deprecate = (message: string): void => {
+  if (deprecations.has(message)) return;
+  deprecations.add(message);
+  process.emitWarning(message, 'DeprecationWarning');
+};
+
 /**
  * Convert a `/watch` player URL into an `/embed` URL.
  * Mirrors `videodb._utils._video.player_url_to_embed_url`.

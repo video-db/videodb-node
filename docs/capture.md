@@ -39,7 +39,11 @@ Then record in the app:
 ```ts
 import { CaptureClient } from 'videodb/capture';
 
-const client = new CaptureClient({ sessionToken: token, clientName: 'my-app' });
+const client = new CaptureClient({
+  sessionToken: token,
+  clientName: 'my-app',
+  getRecorderToken, // Delivery needs a fresh token after the stop. See "Fresh tokens" below.
+});
 client.on('error', event => console.error(event.code, event.message));
 client.on('recording-live', ({ streams }) => console.log('Live', streams));
 
@@ -63,6 +67,11 @@ await client.shutdown();
 `resolution` is `'720p'` (default) or `'1080p'`.
 
 Pass a stable `clientName` for your app. Recovery only finds recordings made with the same `clientName`.
+
+`requestPermission()` returns `'denied'` when the user refused. In this release it returns `'granted'` while a dialog is
+still open. On macOS a refused screen request also returns `'granted'`, because the system doesn't tell the two apart.
+Call `getPermissionStatus()` to check. It returns `'granted'`, `'denied'` or `'undetermined'`.
+From 0.5.0 `requestPermission()` returns `'undetermined'` in those cases.
 
 Microphone-only recording doesn't need screen access. On macOS, system audio needs the Screen Recording permission.
 Without that permission, microphone-only recording on macOS has no echo cancellation.
@@ -115,7 +124,8 @@ A paused screen keeps its last picture.
 
 ## Fresh tokens and recovery after a restart
 
-A token can expire before an upload finishes. Pass `getRecorderToken` and the client asks for a new one when needed.
+Every live session needs a fresh token after it stops, and any token can expire before an upload finishes.
+Pass `getRecorderToken` and the client asks for a new one when needed.
 
 ```ts
 import { CaptureClient } from 'videodb/capture';
@@ -159,7 +169,13 @@ To continue, pass its `recordingId` to `startRecording()` with the same owner an
 `shutdown()` stops any active recording, waits for uploads and processing, then stops the recorder.
 It waits up to 15 minutes for each recording. Change that with `timeoutMs`.
 
-If processing fails or times out, `shutdown()` rejects and the recorder keeps running.
+If processing fails or times out, `shutdown()` emits a `DeprecationWarning` and stops the recorder.
+The recording is kept, and its upload can resume on the next launch.
+The same happens if your app hasn't supplied a token within 10 seconds of `recording-token-needed`.
+
+Pass `waitForProcessing: true` to get a rejection instead. The recorder then keeps running so you can recover.
+This becomes the default in 0.5.0.
+
 Uploads waiting to retry don't block it. They resume the next time you list recordings.
 
 ```ts
@@ -233,6 +249,7 @@ Ignore values you don't know.
 ## Errors
 
 A command the recorder rejects throws `CaptureCommandError` with a `code`. Some errors also set `retryable`.
+`reason` is the plain message.
 
 ```ts
 import { CaptureCommandError } from 'videodb/capture';
@@ -240,10 +257,13 @@ import { CaptureCommandError } from 'videodb/capture';
 try {
   await client.startSession({ sessionId, channels });
 } catch (error) {
-  if (error instanceof CaptureCommandError) console.error(error.code, error.message);
+  if (error instanceof CaptureCommandError) console.error(error.code, error.reason);
   else throw error;
 }
 ```
+
+In this release `error.message` holds the raw result as JSON, as in earlier versions. From 0.5.0 it holds the plain message.
+Use `code` and `reason` to be ready for that.
 
 | Code | Meaning |
 |---|---|
@@ -252,6 +272,7 @@ try {
 | `NETWORK_ERROR` | The recording could not start because of the network |
 | `NATIVE_START_FAILED` | Capture did not start, for example because a window sent no picture |
 | `CAPTURE_INTERRUPTED` | Capture was interrupted, for example by a stop while it was starting |
+| `BUSY` | A recording is already active |
 | `RECORDING_BUSY` | The recording is already being delivered, so try again shortly |
 | `TOKEN_REFRESH_FAILED` | No fresh token was accepted, so list the recordings again |
 

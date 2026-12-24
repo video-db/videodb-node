@@ -1,6 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { CaptureClient } from '../src/capture/captureClient';
-import { BinaryManager } from '../src/capture/binaryManager';
+import {
+  BinaryManager,
+  CaptureCommandError,
+} from '../src/capture/binaryManager';
 import { connect } from '../src';
 
 jest.mock('../src/capture/binaryManager', () => ({
@@ -215,7 +218,9 @@ test('timeout/failure keeps recorder alive; explicit suspension permits shutdown
     recordingId: identity.recordingId,
     uploadToken: 'fresh',
   });
-  await expect(client.shutdown({ timeoutMs: 5 })).rejects.toThrow('timed out');
+  await expect(
+    client.shutdown({ waitForProcessing: true, timeoutMs: 5 })
+  ).rejects.toThrow('timed out');
   expect(manager.stop).not.toHaveBeenCalled();
   manager.emit('recording-relay-failed', { ...identity, error: 'failed' });
   await expect(
@@ -418,7 +423,11 @@ test('a native error with no listener does not throw into the host', () => {
     const heard = jest.fn();
     client.on('error', heard);
     manager.emit('error', { code: 'INSTANCE_ALREADY_RUNNING' });
-    expect(heard).toHaveBeenCalledWith({ code: 'INSTANCE_ALREADY_RUNNING' });
+    // `type` was always a string in 0.4.2.
+    expect(heard).toHaveBeenCalledWith({
+      type: 'recorder',
+      code: 'INSTANCE_ALREADY_RUNNING',
+    });
   } finally {
     log.mockRestore();
   }
@@ -444,26 +453,128 @@ test.each(['call-md', undefined])(
   }
 );
 
-test('requestPermission reports the recorder status, not the request acknowledgement', async () => {
-  // The recorder answers every request with { requested: true }, even a refusal.
-  for (const [native, expected] of [
-    ['denied', 'denied'],
-    ['granted', 'granted'],
-    ['notDetermined', 'undetermined'],
+test('requestPermission reports refusals but not open dialogs', async () => {
+  const warn = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
+  // The recorder answers every request with { requested: true }, even a refusal or an open dialog.
+  for (const [native, status, expected] of [
+    ['denied', 'denied', 'denied'],
+    ['granted', 'granted', 'granted'],
+    ['notDetermined', 'undetermined', 'granted'],
+    ['unknown', 'undetermined', 'granted'],
   ]) {
     const { client, manager } = setup();
     manager.sendCommand.mockImplementation(async (command: string) =>
-      command === 'requestPermission'
-        ? { requested: true }
-        : command === 'getPermissionStatus'
-          ? { status: native }
-          : {}
+      command === 'requestPermission' ? { requested: true } : { status: native }
     );
     await expect(client.requestPermission('microphone')).resolves.toBe(
       expected
     );
-    expect(manager.sendCommand).toHaveBeenCalledWith('getPermissionStatus', {
-      permission: 'microphone',
-    });
+    await expect(client.getPermissionStatus('microphone')).resolves.toBe(
+      status
+    );
+    // The recorder waits up to 30 seconds for the user before it replies.
+    for (const [, , timeout] of manager.sendCommand.mock.calls)
+      expect(timeout).toBeGreaterThan(60_000);
   }
+  expect(warn.mock.calls).toEqual([
+    [expect.stringContaining('0.5.0'), 'DeprecationWarning'],
+  ]);
+  warn.mockRestore();
+});
+
+describe('shutdown without waitForProcessing', () => {
+  let warn: jest.SpyInstance;
+  let log: jest.SpyInstance;
+  beforeEach(() => {
+    warn = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    log = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warn.mockRestore();
+    log.mockRestore();
+    jest.useRealTimers();
+  });
+  const good = { recordingId: 'recording-2', sessionId: 'session-2' };
+
+  test('warns once and stops the recorder after a failed delivery', async () => {
+    const { client, manager } = setup();
+    await client.relayRecording({
+      recordingId: identity.recordingId,
+      uploadToken: 'fresh',
+    });
+    manager.emit('local-recording-ready', good);
+    manager.emit('recording-relay-failed', { ...identity, error: 'failed' });
+    await expect(client.shutdown({ waitForProcessing: true })).rejects.toThrow(
+      'retained'
+    );
+    expect(manager.stop).not.toHaveBeenCalled();
+
+    const closing = Promise.all([client.shutdown(), client.shutdown()]);
+    await expect(client.shutdown({ waitForProcessing: false })).rejects.toThrow(
+      'in progress'
+    );
+    await tick();
+    // The failure of one recording does not end the wait for the other.
+    expect(manager.stop).not.toHaveBeenCalled();
+    manager.emit('processing-complete', { ...complete, ...good });
+    await closing;
+    expect(manager.stop).toHaveBeenCalled();
+    expect(client.initialized).toBe(false);
+    expect(warn.mock.calls).toEqual([
+      [expect.stringContaining('0.5.0'), 'DeprecationWarning'],
+    ]);
+  });
+
+  test('never rejects: timeout, rejected stop or failed recorder shutdown', async () => {
+    // A timeout alone does not ask for an error.
+    const { client, manager } = setup();
+    manager.emit('local-recording-ready', identity);
+    await client.listLocalRecordings();
+    await client.shutdown({ timeoutMs: 5 });
+    expect(manager.stop).toHaveBeenCalledTimes(1);
+
+    const other = setup();
+    await other.client.startSession({
+      sessionId: identity.sessionId,
+      channels: [{ channelId: 'display:1', type: 'video' }],
+    });
+    other.manager.emit('processing-complete', complete);
+    other.manager.sendCommand.mockRejectedValue(
+      new CaptureCommandError({ code: 'INVALID_STATE' })
+    );
+    other.manager.stop.mockRejectedValue(new Error('gone'));
+    await other.client.shutdown();
+    expect(other.manager.stop).toHaveBeenCalledTimes(1);
+    expect(other.client.initialized).toBe(false);
+  });
+
+  test('does not wait for a token nobody supplies', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    const { client, manager } = setup();
+    await client.listLocalRecordings();
+    const closing = client.shutdown();
+    manager.emit('recording-token-needed', identity);
+    await tick();
+    jest.advanceTimersByTime(9_999);
+    await tick();
+    expect(manager.stop).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    await closing;
+    expect(manager.stop).toHaveBeenCalledTimes(1);
+
+    // An app that relays the token itself still gets the full wait.
+    const relayed = setup();
+    relayed.manager.emit('recording-token-needed', identity);
+    await relayed.client.relayRecording({
+      recordingId: identity.recordingId,
+      uploadToken: 'fresh',
+    });
+    const waiting = relayed.client.shutdown();
+    await tick();
+    jest.advanceTimersByTime(60_000);
+    await tick();
+    expect(relayed.manager.stop).not.toHaveBeenCalled();
+    relayed.manager.emit('processing-complete', complete);
+    await waiting;
+  });
 });

@@ -43,8 +43,15 @@ import {
   type CaptureSessionStarted,
 } from './types';
 import { Channels, groupChannels, type ChannelClient } from './channel';
+import { deprecate } from '@/utils';
+
+/** The recorder answers a permission request once the user does, or after 30 seconds. */
+const PERMISSION_TIMEOUT = 120_000;
+/** How long a default shutdown waits for the app to answer recording-token-needed. */
+const TOKEN_GRACE = 10_000;
 
 class DeliveryRetryingError extends Error {}
+class DeliveryTimeoutError extends Error {}
 
 /**
  * CaptureClient provides client-side recording capabilities using the native binary
@@ -85,6 +92,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   private binaryManager: BinaryManager;
   private isInitialized: boolean = false;
   private currentSessionId: string | null = null;
+  // The recorder tears capture down even when it rejects a stop, so a new start is allowed.
+  private stopRejected = false;
 
   private initialization?: Promise<void>;
   private tokenProvider?: RecorderTokenProvider;
@@ -102,6 +111,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   private pendingSessions = new Set<string>();
   private pendingRecordings = new Set<string>();
   private shuttingDown = false;
+  private closing: Promise<unknown> = Promise.resolve();
   private suspending = false;
   private lifecycleGeneration = 0;
   private captureOperations: Promise<unknown> = Promise.resolve();
@@ -111,6 +121,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   private refreshAttempts = new Map<string, number>();
   private managedTokenRequests = new Map<string, { submitted: boolean }>();
   private retryingRecordings = new Set<string>();
+  // When to stop waiting for a token the app has to supply itself.
+  private tokenDeadlines = new Map<string, number>();
   private listingOperations: Promise<unknown> = Promise.resolve();
   private listingEvents = new Map<
     string,
@@ -374,6 +386,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
           } else {
             this.pendingRecordings.add(payload.recordingId);
           }
+          if (name === 'recording-token-needed' && !this.tokenProvider)
+            this.awaitAppToken(payload.recordingId);
           this.emit(name, payload);
           if (name === 'recording-token-needed' && this.tokenProvider) {
             // Serialize requests: an authorization rejection may arrive before relay acceptance.
@@ -412,7 +426,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       'error',
       (payload: { code?: string; type?: string; message?: string }) => {
         // An 'error' event with no listener throws and takes the host app down.
-        if (this.listenerCount('error') > 0) this.emit('error', payload);
+        if (this.listenerCount('error') > 0)
+          this.emit('error', { type: 'recorder', ...payload });
         else
           console.error(
             'VideoDB Capture:',
@@ -497,6 +512,20 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       this.pendingSessions.delete(identity.sessionId);
     }
     this.processing.emit('change');
+  }
+
+  private awaitAppToken(recordingId: string): void {
+    if (!this.tokenDeadlines.has(recordingId))
+      this.tokenDeadlines.set(recordingId, Date.now() + TOKEN_GRACE);
+    this.processing.emit('change');
+  }
+
+  private assertIdle(): void {
+    if (this.isCapturing && !this.stopRejected)
+      throw new CaptureCommandError({
+        code: 'BUSY',
+        message: 'A recording is already active',
+      });
   }
 
   private tokenEpoch(recordingId: string): number {
@@ -641,6 +670,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
           if (this.tokenTasks.get(event.recordingId) === task)
             this.tokenTasks.delete(event.recordingId);
         });
+      } else if (name === 'recording-token-needed') {
+        this.awaitAppToken(event.recordingId);
       }
     });
     this.emit(name, event);
@@ -726,12 +757,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
         throw new Error(
           'startRecording supports live: false only; use startSession for live capture'
         );
-      if (
-        this.currentSessionId ||
-        this.localRecordingId ||
-        this.managedRecordingId
-      )
-        throw new Error('A recording is already active');
+      this.assertIdle();
       if (!['darwin', 'win32', 'linux'].includes(process.platform))
         throw new Error(
           'Managed deferred capture is supported on macOS, Windows and Linux'
@@ -781,6 +807,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
             type: c.type,
           })),
         });
+        this.currentSessionId = null;
+        this.stopRejected = false;
         this.managedRecordingId = started.recordingId;
         this.managedStartedAt = performance.now();
         this.managedOwners.set(started.recordingId, options.owner);
@@ -962,6 +990,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       this.managedOwners.set(options.recordingId, options.owner);
     this.pendingRecordings.add(options.recordingId);
     this.retryingRecordings.delete(options.recordingId);
+    this.tokenDeadlines.delete(options.recordingId);
     this.outcomes.delete(`recording:${options.recordingId}`);
     const sessionId = this.recordingSessions.get(options.recordingId);
     if (sessionId) this.outcomes.delete(`session:${sessionId}`);
@@ -1032,7 +1061,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
 
   private async waitForProcessingResult(
     options: WaitForProcessingOptions,
-    releaseOnRetry = false
+    releaseOnRetry = false,
+    releaseWithoutToken = false
   ): Promise<ProcessingComplete | ManagedProcessingComplete> {
     if (
       options.recordingId &&
@@ -1054,8 +1084,10 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       throw new Error('recordingId or sessionId is required');
     await this.ensureInitialized();
     return new Promise((resolve, reject) => {
+      let graceTimer: NodeJS.Timeout | undefined;
       const cleanup = () => {
         clearTimeout(timer);
+        clearTimeout(graceTimer);
         this.processing.off('change', check);
         this.processing.off('exit', exited);
       };
@@ -1075,6 +1107,24 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
           ) {
             cleanup();
             reject(new DeliveryRetryingError());
+            return;
+          }
+          if (!releaseWithoutToken) return;
+          const deadline = Math.min(
+            ...[...this.tokenDeadlines]
+              .filter(([id]) =>
+                options.recordingId
+                  ? id === options.recordingId
+                  : this.recordingSessions.get(id) === options.sessionId
+              )
+              .map(([, at]) => at)
+          );
+          clearTimeout(graceTimer);
+          if (deadline <= Date.now()) {
+            cleanup();
+            reject(new Error('no recorder token was supplied'));
+          } else if (deadline !== Infinity) {
+            graceTimer = setTimeout(check, deadline - Date.now());
           }
           return;
         }
@@ -1093,7 +1143,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       const timer = setTimeout(() => {
         cleanup();
         reject(
-          new Error(
+          new DeliveryTimeoutError(
             'Processing timed out; recorder remains running and jobs can be recovered'
           )
         );
@@ -1158,12 +1208,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   ): Promise<LocalRecordingStarted> {
     return this.serializeCapture(async () => {
       if (this.shuttingDown) throw new Error('CaptureClient is shutting down');
-      if (
-        this.currentSessionId ||
-        this.localRecordingId ||
-        this.managedRecordingId
-      )
-        throw new Error('A recording is already active');
+      this.assertIdle();
       if (process.platform !== 'darwin')
         throw new Error('Standalone capture is supported on macOS only');
       const channels = options.channels;
@@ -1208,6 +1253,8 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
           },
           310_000
         );
+      this.currentSessionId = null;
+      this.stopRejected = false;
       this.localRecordingId = started.recordingId;
       return started;
     });
@@ -1279,23 +1326,32 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     return this.binaryManager.sendCommand<MicHolders>('getMicHolders');
   }
 
-  /** Read current OS permission without opening the permission dialog. */
+  /**
+   * Read current OS permission without opening the permission dialog. `undetermined` means the
+   * user has not answered, or the OS does not say.
+   */
   public async getPermissionStatus(
     kind: PermissionTypeValue
   ): Promise<PermissionStatusValue> {
     if (!Object.values(PermissionType).includes(kind))
       throw new Error('Invalid permission type');
     await this.ensureInitialized();
-    const result = await this.binaryManager.sendCommand<{
-      status: PermissionStatusValue;
-    }>('getPermissionStatus', { permission: kind });
-    return result.status;
+    const { status } = await this.binaryManager.sendCommand<{
+      status: string;
+    }>('getPermissionStatus', { permission: kind }, PERMISSION_TIMEOUT);
+    // The recorder also says 'notDetermined' and 'unknown'.
+    return status === PermissionStatus.granted ||
+      status === PermissionStatus.denied ||
+      status === PermissionStatus.restricted
+      ? status
+      : PermissionStatus.undetermined;
   }
 
   /**
    * Request a system permission
    * @param kind - The type of permission to request
-   * @returns The permission status
+   * @returns The permission status. `granted` does not prove the user has answered. From 0.5.0
+   * it is `undetermined` until they do.
    */
   public async requestPermission(
     kind: PermissionTypeValue
@@ -1314,17 +1370,19 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
 
     const result = await this.binaryManager.sendCommand<
       Record<string, unknown>
-    >('requestPermission', { permission: kind });
+    >('requestPermission', { permission: kind }, PERMISSION_TIMEOUT);
 
-    // The recorder replies { requested: true } whether the user allowed or
-    // refused, so read the real outcome from its status check.
+    // The recorder replies { requested: true } whether the user allowed, refused
+    // or has not answered, so read the real outcome from its status check.
     if (result.requested === true) {
-      const status: string = await this.getPermissionStatus(kind);
-      return status === PermissionStatus.granted ||
-        status === PermissionStatus.denied ||
-        status === PermissionStatus.restricted
-        ? (status as PermissionStatusValue)
-        : PermissionStatus.undetermined;
+      const status = await this.getPermissionStatus(kind);
+      if (status !== PermissionStatus.undetermined) return status;
+      deprecate(
+        "requestPermission() returned 'granted' although access is not granted yet. " +
+          "From videodb 0.5.0 it returns 'undetermined' here. " +
+          'Call getPermissionStatus() to check.'
+      );
+      return PermissionStatus.granted;
     }
 
     const status =
@@ -1404,12 +1462,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   private async startSessionInternal(
     config: StartCaptureSessionClientConfig
   ): Promise<CaptureSessionStarted> {
-    if (
-      this.currentSessionId ||
-      this.localRecordingId ||
-      this.managedRecordingId
-    )
-      throw new Error('A recording is already active');
+    this.assertIdle();
     if (!this.sessionToken)
       throw new Error('sessionToken is required for session-backed capture');
     await this.ensureInitialized();
@@ -1442,6 +1495,7 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     }
 
     this.currentSessionId = config.sessionId;
+    this.stopRejected = false;
     // All pinned platforms support live + local, including audio-only.
     // No localRecording capability is emitted by these binaries.
     if (
@@ -1500,17 +1554,24 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
 
     if (!this.currentSessionId) {
       // No active session, but try to stop anyway
-      await this.binaryManager.sendCommand('stopRecording', {
-        sessionId: 'current',
-      });
+      await this.binaryManager.sendCommand(
+        'stopRecording',
+        { sessionId: 'current' },
+        155_000
+      );
       return;
     }
 
-    await this.sendStop(
-      { sessionId: this.currentSessionId },
-      155_000,
-      startSettled
-    );
+    try {
+      await this.sendStop(
+        { sessionId: this.currentSessionId },
+        155_000,
+        startSettled
+      );
+    } catch (error) {
+      if (error instanceof CaptureCommandError) this.stopRejected = true;
+      throw error;
+    }
 
     this.currentSessionId = null;
   }
@@ -1594,52 +1655,94 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
   }
 
   /**
-   * Gracefully shutdown the capture client
+   * Stop capture, wait for delivery, then stop the recorder. If delivery fails or times out, the
+   * default issues a DeprecationWarning and still stops the recorder. See
+   * {@link CaptureShutdownOptions.waitForProcessing}.
    */
   public async shutdown(options: CaptureShutdownOptions = {}): Promise<void> {
-    if (this.shuttingDown) throw new Error('Shutdown already in progress');
+    const { waitForProcessing, timeoutMs } = options;
+    const lenient = waitForProcessing === undefined;
+    if (this.shuttingDown && !lenient)
+      throw new Error('Shutdown already in progress');
+    if (
+      timeoutMs !== undefined &&
+      (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+    )
+      throw new Error('timeoutMs must be positive');
+    this.shuttingDown = true;
+    const closing = this.closing.then(() =>
+      this.close(waitForProcessing !== false, timeoutMs, lenient)
+    );
+    this.closing = closing.catch(() => {});
+    const [failure] = await closing;
+    if (!failure) return;
+    console.warn(
+      'VideoDB Capture: Recorder stopped before delivery was confirmed:',
+      failure instanceof CaptureCommandError ? failure.reason : failure.message
+    );
+    deprecate(
+      'shutdown() stopped the recorder before delivery was confirmed. ' +
+        'From videodb 0.5.0 it rejects here and leaves the recorder running. ' +
+        'Pass waitForProcessing: true for that now, or false to not wait.'
+    );
+  }
+
+  /** Returns the failures a lenient shutdown carried on after. */
+  private async close(
+    wait: boolean,
+    timeoutMs: number | undefined,
+    lenient: boolean
+  ): Promise<Error[]> {
+    const failures: Error[] = [];
+    const attempt = async (step: () => Promise<unknown>) => {
+      try {
+        await step();
+      } catch (error) {
+        if (error instanceof DeliveryRetryingError) return;
+        if (!lenient) throw error;
+        failures.push(error as Error);
+      }
+    };
+    // One recording that fails must not cost the others their delivery.
+    const deliver = async (target: WaitForProcessingOptions) => {
+      if (
+        failures.length &&
+        (!this.isInitialized ||
+          failures.some(e => e instanceof DeliveryTimeoutError))
+      )
+        return;
+      await attempt(() =>
+        this.waitForProcessingResult({ ...target, timeoutMs }, true, lenient)
+      );
+    };
     this.shuttingDown = true;
     try {
       await this.captureOperations;
       await this.listingOperations;
-      if (this.initialization) await this.initialization;
+      if (this.initialization) await attempt(() => this.initialization!);
       if (!this.isInitialized) {
-        await this.binaryManager.stop();
-        return;
+        await attempt(() => this.binaryManager.stop());
+        return failures;
       }
-      if (this.localRecordingId) await this.stopLocalRecording();
-      if (this.managedRecordingId) await this.stopRecording();
-      if (options.waitForProcessing !== false) {
-        if (this.currentSessionId) await this.stopSession();
-        for (const sessionId of this.pendingSessions) {
-          try {
-            await this.waitForProcessingResult(
-              { sessionId, timeoutMs: options.timeoutMs },
-              true
-            );
-          } catch (error) {
-            if (!(error instanceof DeliveryRetryingError)) throw error;
-          }
-        }
-        for (const recordingId of this.pendingRecordings) {
-          try {
-            await this.waitForProcessingResult(
-              { recordingId, timeoutMs: options.timeoutMs },
-              true
-            );
-          } catch (error) {
-            // Retained delayed jobs resume on the next owner-scoped listing.
-            if (!(error instanceof DeliveryRetryingError)) throw error;
-          }
-        }
+      if (this.localRecordingId) await attempt(() => this.stopLocalRecording());
+      if (this.managedRecordingId) await attempt(() => this.stopRecording());
+      if (wait) {
+        if (this.currentSessionId && !this.stopRejected)
+          await attempt(() => this.stopSession());
+        for (const sessionId of this.pendingSessions)
+          await deliver({ sessionId });
+        // Retained delayed jobs resume on the next owner-scoped listing.
+        for (const recordingId of this.pendingRecordings)
+          await deliver({ recordingId });
       }
       this.suspending = true;
       this.lifecycleGeneration++;
-      await this.binaryManager.stop();
+      await attempt(() => this.binaryManager.stop());
       this.isInitialized = false;
       this.currentSessionId = null;
       this.pendingSessions.clear();
       this.pendingRecordings.clear();
+      return failures;
     } finally {
       this.shuttingDown = false;
       this.suspending = false;
