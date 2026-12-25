@@ -1,8 +1,8 @@
 import { ApiPath } from '@/constants';
-import { buildIframeEmbedCode } from '@/utils';
+import { buildIframeEmbedCode, deprecate } from '@/utils';
 import { InvalidRequestError, VideodbError } from '@/utils/error';
 import { HttpClient } from '@/utils/httpClient';
-import { uploadContent } from '@/utils/upload';
+import { uploadContent, uploadForUrl } from '@/utils/upload';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { Connection } from './connection';
@@ -397,16 +397,40 @@ export class Lut {
   }
 
   /**
-   * Upload a local `.cube` file. A URL, or a file already uploaded, is left
-   * unchanged. Called by `EditorTimeline.generateStream()`. Returns the upload
-   * ID, kept in `uploadId`; a server without upload IDs gives a URL, kept in `src`.
+   * Upload a local `.cube` file and point `src` at the uploaded URL. A URL is left
+   * unchanged. `EditorTimeline.generateStream()` uploads local files itself, so
+   * calling this is optional. From 0.5.0 it returns an upload ID, kept in
+   * `uploadId`, when the server gives one.
    * Throws InvalidRequestError if the file cannot be read or the upload fails.
    */
   async upload(connection: Connection | HttpClient): Promise<string> {
-    if (this.uploadId) return this.uploadId;
     if (!this.isLocal()) return this.src;
     const vhttp =
       connection instanceof HttpClient ? connection : connection.vhttp;
+    this.src = await this.#send((content, name) =>
+      uploadForUrl(vhttp, content, name, 'text/plain', 'default')
+    );
+    this.uploadId = undefined;
+    deprecate(
+      'From videodb 0.5.0 Lut.upload() returns an upload ID instead of a URL. ' +
+        'EditorTimeline.generateStream() uploads local files itself.'
+    );
+    return this.src;
+  }
+
+  /** @internal Upload a local file once, as the server instructs. */
+  async _upload(vhttp: HttpClient): Promise<void> {
+    if (this.uploadId || !this.isLocal()) return;
+    const ref = await this.#send((content, name) =>
+      uploadContent(vhttp, content, name, 'text/plain', 'default')
+    );
+    if ('upload_id' in ref) this.uploadId = ref.upload_id;
+    else this.src = ref.url;
+  }
+
+  async #send<T>(
+    send: (content: Buffer, name: string) => Promise<T>
+  ): Promise<T> {
     let content: Buffer;
     try {
       content = await readFile(this.src);
@@ -416,15 +440,7 @@ export class Lut {
       );
     }
     try {
-      const ref = await uploadContent(
-        vhttp,
-        content,
-        basename(this.src),
-        'text/plain',
-        'default'
-      );
-      if ('upload_id' in ref) return (this.uploadId = ref.upload_id);
-      return (this.src = ref.url);
+      return await send(content, basename(this.src));
     } catch (e) {
       throw new InvalidRequestError(
         `Failed to upload LUT: ${(e as Error).message}`,
@@ -1102,7 +1118,7 @@ export class EditorTimeline {
       this.lut,
       ...this.tracks.flatMap(t => t.clips.map(i => i.clip.lut)),
     ];
-    for (const lut of luts) if (lut) await lut.upload(this.#vhttp);
+    for (const lut of luts) if (lut) await lut._upload(this.#vhttp);
     const res = await this.#vhttp.post<EditorStreamResponse, object>(
       [ApiPath.editor],
       await this.#requestBody()

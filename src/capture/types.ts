@@ -59,7 +59,8 @@ export interface RecordingChannelConfig {
   channelId: string;
   /** Channel type */
   type: 'audio' | 'video';
-  /** Whether to store the recording */
+  /** Set to true if you want the recording later. Unset counts as true with a
+   * DeprecationWarning. From 0.5.0 it counts as false. */
   store?: boolean;
   /** Whether this is the primary video channel */
   isPrimary?: boolean;
@@ -169,6 +170,7 @@ export interface CaptureClientEvents {
         sessionId: string;
         recordingId?: string;
         live?: 'connecting' | 'live' | false;
+        delivery?: CaptureDelivery;
       }
     | { recordingId: string };
   'recording-live': {
@@ -185,7 +187,7 @@ export interface CaptureClientEvents {
   /** Recording error */
   'recording:error': { error: string; code?: string };
   /** Binary process error */
-  error: { type?: string; code?: string; message: string };
+  error: { type: string; code?: string; message: string };
   /** Binary process shutdown */
   shutdown: { code: number; signal?: string };
   /** Transcript data received */
@@ -209,10 +211,21 @@ export interface StartCaptureSessionClientConfig {
   resolution?: RecordingResolution;
 }
 
-/** Native start acknowledgement. Capture is running; live readiness is a separate event. */
+/**
+ * Who keeps the recording of a live session.
+ * - `recorder`: the video is delivered after the stop.
+ * - `server`: the server keeps the channels with `store: true`.
+ * - `none`: nothing is kept.
+ */
+export type CaptureDelivery = 'recorder' | 'server' | 'none';
+
+/** Native start acknowledgement. With `delivery: 'recorder'` live readiness is a separate event,
+ * otherwise the live streams are ready. */
 export interface CaptureSessionStarted {
   sessionId: string;
   status: string;
+  /** Sent by recorder 0.3.11+. Older recorders deliver every session. */
+  delivery?: CaptureDelivery;
   /** Present on 0.3.6; older binaries may omit it. */
   recordingId?: string;
 }
@@ -321,10 +334,12 @@ export type WaitForProcessingOptions = (
   | { sessionId: string; recordingId?: never }
 ) & { timeoutMs?: number };
 export interface CaptureShutdownOptions {
-  /** Default true. Delayed native retries are retained for recovery instead of blocking shutdown.
-   * False suspends all pending work for recovery later. */
+  /** Wait for delivery before stopping. If delivery fails or times out, the default issues a
+   * DeprecationWarning and still stops the recorder. `true` rejects instead and leaves it running,
+   * which becomes the default in 0.5.0. `false` suspends pending work for recovery later.
+   * Delayed native retries never block shutdown. */
   waitForProcessing?: boolean;
-  /** Processing wait budget, default 15 minutes. On timeout the binary stays running. */
+  /** Processing wait budget, default 15 minutes. */
   timeoutMs?: number;
 }
 

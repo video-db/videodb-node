@@ -91,6 +91,7 @@ export {
   type TrackTypeValue,
   type TrackSelector,
   type CaptureSessionStarted,
+  type CaptureDelivery,
 } from './types';
 
 export type {

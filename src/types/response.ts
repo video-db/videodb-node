@@ -101,6 +101,11 @@ export type SyncJobResponse = {
   output_url: string;
 };
 
+/** @deprecated Use `UploadInstructions`. Removed in 0.5.0. */
+export type GetUploadUrl = {
+  upload_url: string;
+};
+
 /** A link for one part of a multipart upload. */
 export type UploadPart = {
   part_number: number;
