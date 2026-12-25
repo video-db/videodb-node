@@ -1494,6 +1494,13 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       throw new Error('channels must include channelId for each channel');
     }
 
+    if (config.channels.some(channel => channel.store == null))
+      deprecate(
+        'startSession() stores a channel that does not set store. ' +
+          'From videodb 0.5.0 the default is false. ' +
+          'Set store: true to keep the recording.'
+      );
+
     this.currentSessionId = config.sessionId;
     this.stopRejected = false;
     // All pinned platforms support live + local, including audio-only.
@@ -1513,8 +1520,9 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       channels.find(ch => ch.is_primary && ch.type === 'video') ||
       channels.find(ch => ch.type === 'video');
 
+    let started: CaptureSessionStarted;
     try {
-      return await this.sendStartCommand<CaptureSessionStarted>({
+      started = await this.sendStartCommand<CaptureSessionStarted>({
         uploadToken: this.sessionToken,
         sessionId: config.sessionId,
         ...(config.resolution === undefined
@@ -1530,6 +1538,22 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
       this.pendingSessions.delete(config.sessionId);
       throw error;
     }
+    // Recorders before 0.3.11 send no delivery and deliver every session.
+    const delivery = started?.delivery ?? 'recorder';
+    if (delivery !== 'recorder') {
+      this.pendingSessions.delete(config.sessionId);
+      this.outcomes.set(
+        `session:${config.sessionId}`,
+        new Error(
+          `Nothing to wait for in session ${config.sessionId}: ` +
+            (delivery === 'none'
+              ? 'no channel has store: true, so no recording is kept'
+              : 'the server keeps its recording, so export the session instead')
+        )
+      );
+      this.processing.emit('change');
+    }
+    return started;
   }
 
   /**
@@ -1717,6 +1741,25 @@ export class CaptureClient extends EventEmitter implements ChannelClient {
     };
     this.shuttingDown = true;
     try {
+      const starting = this.startingCapture;
+      // A live start can take minutes, so stop it instead of waiting for it.
+      if (
+        starting &&
+        (await starting.sent) &&
+        starting === this.startingCapture &&
+        !this.stoppingCapture
+      )
+        await attempt(async () => {
+          try {
+            await (starting.mode === 'managed'
+              ? this.stopRecording()
+              : this.stopSession());
+          } catch (error) {
+            await this.captureOperations;
+            // Otherwise the start failed by itself and left nothing to stop.
+            if (this.isCapturing) throw error;
+          }
+        });
       await this.captureOperations;
       await this.listingOperations;
       if (this.initialization) await attempt(() => this.initialization!);

@@ -95,6 +95,124 @@ test('a start while active rejects like the recorder, and works after a rejected
   });
 });
 
+test.each(['server', 'none', 'recorder', undefined] as const)(
+  'with delivery %s, only a recorder delivery is waited for',
+  async delivery => {
+    const { client, manager } = setup({ managedDeferredRecording: true });
+    const reply = { sessionId: 'session', status: 'recording', delivery };
+    let reported!: (value: object) => void;
+    manager.sendCommand.mockImplementation((command: string) =>
+      command === 'startRecording'
+        ? new Promise(resolve => (reported = resolve))
+        : Promise.resolve({})
+    );
+    const starting = client.startSession(config);
+    const settled = jest.fn();
+    const waiting = client.waitForProcessing({ sessionId: 'session' });
+    waiting.then(settled, settled);
+    await new Promise(setImmediate);
+    // The recorder's own limit for a start is 300 seconds.
+    expect(manager.sendCommand.mock.calls[0][2]).toBeGreaterThan(300_000);
+    manager.emit('recording-started', reply);
+    reported(reply);
+    expect((await starting).delivery).toBe(delivery);
+
+    if (delivery === 'server' || delivery === 'none') {
+      await expect(waiting).rejects.toThrow('Nothing to wait for');
+      await expect(
+        client.waitForProcessing({ sessionId: 'session' })
+      ).rejects.toThrow('Nothing to wait for');
+    } else {
+      await new Promise(setImmediate);
+      expect(settled).not.toHaveBeenCalled();
+      manager.emit('processing-complete', {
+        sessionId: 'session',
+        recordingId: 'recording',
+        result: { videoId: 'video' },
+      });
+      await waiting;
+    }
+    await client.shutdown({ waitForProcessing: true });
+  }
+);
+
+test.each([
+  ['stopSession', 'starts'],
+  ['stopSession', 'is interrupted'],
+  ['shutdown', 'starts'],
+  ['shutdown', 'is interrupted'],
+  ['shutdown', 'fails by itself'],
+] as const)(
+  '%s during a slow live start stops it (the start %s)',
+  async (finish, outcome) => {
+    const { client, manager } = setup({ managedDeferredRecording: true });
+    let settle!: () => void;
+    manager.sendCommand.mockImplementation((command: string) => {
+      if (command === 'startRecording')
+        return new Promise((resolve, reject) => {
+          settle = () =>
+            outcome === 'starts'
+              ? resolve({ sessionId: 'session', delivery: 'none' })
+              : reject(
+                  new CaptureCommandError({ code: 'CAPTURE_INTERRUPTED' })
+                );
+        });
+      settle();
+      return outcome === 'fails by itself'
+        ? Promise.reject(new CaptureCommandError({ code: 'INVALID_STATE' }))
+        : Promise.resolve({ status: 'stopped' });
+    });
+    const starting = client.startSession(config).catch(() => {});
+    await new Promise(setImmediate);
+    if (finish === 'shutdown')
+      await client.shutdown({ waitForProcessing: true });
+    else await client.stopSession();
+    await starting;
+    expect(client.isCapturing).toBe(false);
+    expect(manager.sendCommand.mock.calls.map(([name]) => name)).toEqual([
+      'startRecording',
+      'stopRecording',
+    ]);
+    await client.shutdown({ waitForProcessing: true });
+  }
+);
+
+test('a channel without store is still stored, with one deprecation warning', async () => {
+  jest.resetModules();
+  const {
+    CaptureClient: Fresh,
+  }: typeof import('../src/capture/captureClient') = require('../src/capture/captureClient');
+  const {
+    Channel,
+  }: typeof import('../src/capture') = require('../src/capture');
+  const warn = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
+  const mic = new Channel({
+    channelId: 'mic:default',
+    type: 'audio',
+    name: '',
+  });
+  const stored = async (channel: object) => {
+    const client = new Fresh({ sessionToken: 'token' });
+    const { BinaryManager: Manager } = require('../src/capture/binaryManager');
+    const { sendCommand } = Manager.mock.results.at(-1).value;
+    await client.startSession({
+      sessionId: 'session',
+      channels: [channel as (typeof config.channels)[0]],
+    });
+    return sendCommand.mock.calls[0][1].channels[0].store;
+  };
+  // toDict() always sets store, so only a plain channel can leave it out.
+  expect(await stored(mic.toDict())).toBe(false);
+  expect(await stored({ ...config.channels[0], store: true })).toBe(true);
+  expect(warn).not.toHaveBeenCalled();
+  expect(await stored(config.channels[0])).toBe(true);
+  expect(await stored(config.channels[0])).toBe(true);
+  expect(warn.mock.calls).toEqual([
+    [expect.stringContaining('0.5.0'), 'DeprecationWarning'],
+  ]);
+  warn.mockRestore();
+});
+
 test('exposes advertised capabilities without guessing for older binaries or sharing mutable arrays', async () => {
   const { client, manager } = setup({
     managedDeferredRecording: true,

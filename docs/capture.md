@@ -63,7 +63,6 @@ console.log(result.videoId);
 await client.shutdown();
 ```
 
-`startSession()` resolves when recording starts. Wait for `recording-live` before you use the live streams.
 `resolution` is `'720p'` (default) or `'1080p'`.
 
 Pass a stable `clientName` for your app. Recovery only finds recordings made with the same `clientName`.
@@ -75,6 +74,29 @@ From 0.5.0 `requestPermission()` returns `'undetermined'` in those cases.
 
 Microphone-only recording doesn't need screen access. On macOS, system audio needs the Screen Recording permission.
 Without that permission, microphone-only recording on macOS has no echo cancellation.
+
+### Choose what to keep
+
+Set `store` to `true` on a channel if you want the recording later. In this release a channel without `store` is stored,
+with a `DeprecationWarning`. From 0.5.0 the default is `false`.
+
+`startSession()` returns a `delivery` value that says what happens to the recording:
+
+| Channels with `store: true` | `delivery` | Result |
+|---|---|---|
+| All | `recorder` | You get a video after the stop. It needs a [fresh token](#fresh-tokens-and-recovery-after-a-restart) |
+| Some, or all with several displays | `server` | The server keeps only the stored channels. Call `session.export()` on your backend to get the video |
+| None | `none` | Live streams only. Nothing is kept |
+
+With `recorder`, recording starts at once. Wait for `recording-live` before you use the live streams.
+
+With `server` and `none`, `startSession()` resolves once the live streams are ready. This can take a few minutes.
+These sessions send no `recording-live` and no recording notices. `shutdown()` doesn't wait for them, and
+`waitForProcessing()` rejects at once.
+
+If the screen isn't stored and only audio is, there is no exported video today.
+
+Capture binaries before 0.3.11 don't send `delivery`. Treat those sessions as `recorder`.
 
 ## Record without a live session
 
@@ -124,7 +146,8 @@ A paused screen keeps its last picture.
 
 ## Fresh tokens and recovery after a restart
 
-Every live session needs a fresh token after it stops, and any token can expire before an upload finishes.
+A live session with `delivery` set to `recorder` needs a fresh token after it stops. Any token can expire before an
+upload finishes.
 Pass `getRecorderToken` and the client asks for a new one when needed.
 
 ```ts
@@ -190,7 +213,7 @@ Add listeners before you start recording. Always add an `error` listener.
 | Event | Meaning |
 |---|---|
 | `recording-started` | Recording is running |
-| `recording-live` | The live streams are ready |
+| `recording-live` | The live streams are ready. Live sessions with `delivery` `recorder` only |
 | `recording-ready`, `local-recording-ready` | The recording is finalized, without or with a live session |
 | `recording-token-needed`, `recording-token-error` | A fresh token is needed, or could not be used |
 | `processing-progress` | `percent` (0 to 99) and `etaSeconds`, which can be `null` |
@@ -205,7 +228,8 @@ Only `processing-complete` means the video is ready. If a failure has `retrying:
 A recording can be delivered with `partial: true`, for example when its video ended early.
 `partialReason` is `video_format_changed`, `video_dropout`, `writer_failed` or a newer value. Show it to the user.
 
-Notices tell the user about problems during a recording. Show one when `active` is true and remove it when false.
+Notices tell the user about problems during a recording. Live sessions send them only when `delivery` is `recorder`.
+Show one when `active` is true and remove it when false.
 
 ```ts
 client.on('recording-notice', notice => {
@@ -315,3 +339,4 @@ Node uses camelCase arguments and `timeoutMs` in milliseconds. Result and event 
 
 Two defaults differ. `request_permission()` returns a boolean in Python and a status string in Node.
 `Channel` objects in Python default to `store=False`, while plain channel configurations default to `true` in both SDKs.
+Set `store` yourself to be sure.

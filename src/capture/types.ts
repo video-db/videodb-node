@@ -59,7 +59,8 @@ export interface RecordingChannelConfig {
   channelId: string;
   /** Channel type */
   type: 'audio' | 'video';
-  /** Whether to store the recording */
+  /** Set to true if you want the recording later. Unset counts as true with a
+   * DeprecationWarning. From 0.5.0 it counts as false. */
   store?: boolean;
   /** Whether this is the primary video channel */
   isPrimary?: boolean;
@@ -169,6 +170,7 @@ export interface CaptureClientEvents {
         sessionId: string;
         recordingId?: string;
         live?: 'connecting' | 'live' | false;
+        delivery?: CaptureDelivery;
       }
     | { recordingId: string };
   'recording-live': {
@@ -209,10 +211,21 @@ export interface StartCaptureSessionClientConfig {
   resolution?: RecordingResolution;
 }
 
-/** Native start acknowledgement. Capture is running; live readiness is a separate event. */
+/**
+ * Who keeps the recording of a live session.
+ * - `recorder`: the video is delivered after the stop.
+ * - `server`: the server keeps the channels with `store: true`.
+ * - `none`: nothing is kept.
+ */
+export type CaptureDelivery = 'recorder' | 'server' | 'none';
+
+/** Native start acknowledgement. With `delivery: 'recorder'` live readiness is a separate event,
+ * otherwise the live streams are ready. */
 export interface CaptureSessionStarted {
   sessionId: string;
   status: string;
+  /** Sent by recorder 0.3.11+. Older recorders deliver every session. */
+  delivery?: CaptureDelivery;
   /** Present on 0.3.6; older binaries may omit it. */
   recordingId?: string;
 }
