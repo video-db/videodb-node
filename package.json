@@ -51,7 +51,7 @@
     "checksums": {
       "darwin-arm64": "779b52c5bfadfd7ee6efe4afa2013b7c90b06f0ea3448a823e2e5b68cb1bbd26",
       "darwin-x64": "779b52c5bfadfd7ee6efe4afa2013b7c90b06f0ea3448a823e2e5b68cb1bbd26",
-      "win32-x64": "9acb4b020eb54a74ce950af8f8f3066451e7aa9916b6c2356f07b02124b0f4c8",
+      "win32-x64": "d0625db814dc2f381cdb6d861e9ab5a31427458878e9f461e348ad32067e03b8",
       "linux-x64": "6d760c18cf9b7629241c39ce0ca957e9ed10a1e3115f272e4c0175e64534b7be"
     }
   },
