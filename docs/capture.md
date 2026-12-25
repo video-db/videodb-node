@@ -9,7 +9,7 @@ Use a live session when you need real-time streams. Record without one when you 
 npm install videodb
 ```
 
-The install step downloads the capture binary for your platform. SDK 0.4.3 uses capture binary 0.3.10.
+The install step downloads the capture binary for your platform. SDK 0.4.3 uses capture binary 0.3.11.
 Set `VIDEODB_SKIP_CAPTURE_INSTALL=1` to skip the download where you don't record, such as on a server.
 
 | Platform | Requirements |
@@ -63,6 +63,9 @@ console.log(result.videoId);
 await client.shutdown();
 ```
 
+A live session takes one screen or window plus audio, or audio only. Anything else fails with
+`LOCAL_CHANNELS_UNSUPPORTED`.
+
 `resolution` is `'720p'` (default) or `'1080p'`.
 
 Pass a stable `clientName` for your app. Recovery only finds recordings made with the same `clientName`.
@@ -85,7 +88,7 @@ with a `DeprecationWarning`. From 0.5.0 the default is `false`.
 | Channels with `store: true` | `delivery` | Result |
 |---|---|---|
 | All | `recorder` | You get a video after the stop. It needs a [fresh token](#fresh-tokens-and-recovery-after-a-restart) |
-| Some, or all with several displays | `server` | The server keeps only the stored channels. Call `session.export()` on your backend to get the video |
+| Some | `server` | The server keeps only the stored channels. Call `session.export()` on your backend to get the video |
 | None | `none` | Live streams only. Nothing is kept |
 
 With `recorder`, recording starts at once. Wait for `recording-live` before you use the live streams.
@@ -292,6 +295,7 @@ Use `code` and `reason` to be ready for that.
 | Code | Meaning |
 |---|---|
 | `INSUFFICIENT_STORAGE`, `INSUFFICIENT_BATTERY` | Too little disk space or battery to start |
+| `LOCAL_CHANNELS_UNSUPPORTED` | A live session takes one screen or window plus audio, or audio only |
 | `INVALID_RESOLUTION` | Use `720p` or `1080p` |
 | `NETWORK_ERROR` | The recording could not start because of the network |
 | `NATIVE_START_FAILED` | Capture did not start, for example because a window sent no picture |

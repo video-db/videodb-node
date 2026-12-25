@@ -2,7 +2,7 @@
 
 ## [0.4.3] (2026-12-24)
 
-Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux, and key terms on live transcription. Read Changed and Deprecated before you upgrade a capture app.
+Matches videodb-python 0.5.5. Capture binary 0.3.11 on macOS, Windows and Linux, and key terms on live transcription. Read Changed and Deprecated before you upgrade a capture app.
 
 ### Added
 
@@ -10,7 +10,7 @@ Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux,
 
 - **Direct alerts on a stream**: `rtstream.createAlert({ eventId, callbackUrl, segmentation, sampling, threshold, cooldownSeconds })`, `listAlerts()`, `getAlert(alertId)`, `enableAlert(alertId)` and `disableAlert(alertId)`. A direct alert checks one event on the stream's frames every window, with no understanding or index. `getAlert()` returns `status`, `runtimeStatus` and `health`. Same as videodb-python's `RTStream.create_alert()` and friends. Index alerts are unchanged.
 - **`rtstream.startTranscript(..., { keyterms })`**: names, acronyms or terms the transcriber should recognise and spell as given. Up to 100 strings of at most 50 characters, with `modelName: 'pro'`.
-- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.10 with verified archive checksums. SDK and binary versions are independent.
+- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.11 with verified archive checksums. SDK and binary versions are independent.
 - **Instant start** when every channel is stored. Recording starts at once. The `recording-live` event says when the live streams are ready, and a `LIVE_UNAVAILABLE` notice means recording continues without them.
 - **`delivery` on the `startSession()` result and `recording-started`.** `recorder` means you get a video after the stop, `server` means the server keeps the stored channels, and `none` means nothing is kept. Capture binaries before 0.3.11 don't send it.
 - **Authorized deferred capture** with `startRecording()`, including `live: false`, audio-only recording, fresh-token delivery and recovery, processing progress and partial recordings.
@@ -30,7 +30,8 @@ Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux,
 
 - **`startSession()` returns `Promise<CaptureSessionStarted>`**, the recorder's start acknowledgement with `recordingId` when available. It used to return `Promise<void>`.
 - **The start reply no longer means live is up** when every channel is stored. Wait for `recording-live` before using the live streams. Other sessions still start once the live streams are ready, and send no `recording-live` or recording notices.
-- **Set `store` to true if you want the recording later.** With every channel stored, the recorder delivers the video. With some stored, or with several displays, the server keeps the stored channels. With none stored, nothing is kept. If the screen isn't stored and only audio is, there is no exported video.
+- **Set `store` to true if you want the recording later.** With every channel stored, the recorder delivers the video. With some stored, the server keeps those. With none stored, nothing is kept. If the screen isn't stored and only audio is, there is no exported video.
+- **A live session takes one screen or window plus audio, or audio only.** Anything else, such as two displays, fails with `LOCAL_CHANNELS_UNSUPPORTED`.
 - **A live recording needs a token after it stops** when every channel is stored. Pass `getRecorderToken`, or call `relayRecording()` on `recording-token-needed`. The video is not delivered without one.
 - **`shutdown()` waits for processing**, up to 15 minutes. If delivery fails or times out, or no token is supplied within 10 seconds of `recording-token-needed`, it warns and stops the recorder. Pass `{ waitForProcessing: false }` to stop without waiting, or `true` to get a rejection. Delayed retries remain recoverable. It doesn't wait for sessions with `delivery` `server` or `none`, and it stops a session that is still starting.
 - **Command errors are `CaptureCommandError`**, an `Error` with `code`, `reason`, `details` and `retryable`. `message` is still the JSON string.
@@ -40,7 +41,7 @@ Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux,
 - **WebSocket listener leak fixed.** `ws.receive()` and `ws.stream()` added a `close` listener for every message they waited on and kept it until the socket closed. A long call ended in `MaxListenersExceededWarning` and growing memory. Each wait now removes its listener when a message arrives.
 - **`requestPermission()` reports a refusal.** It returned `'granted'` even when the user refused. It now returns `'denied'`. On macOS a refused screen request still returns `'granted'`, because the system doesn't tell it apart from an unanswered one. The new `getPermissionStatus()` returns `'undetermined'` there.
 
-- **Capture binary 0.3.10 behaviour.**
+- **Capture binary 0.3.11 behaviour.**
   - Several recorder processes can now run under one OS account, so `INSTANCE_ALREADY_RUNNING` no longer occurs. Pass a stable `clientName`: recovery only picks up recordings from the same `clientName` and API environment.
   - A stop sent while a start is pending is honoured; the start rejects with `CAPTURE_INTERRUPTED`. If nothing was recorded, `stopRecording()` resolves `{ status: 'cancelled' }` and nothing is delivered, so check `status` before using `recordingId`. The stop's timeout counts from when the start settles.
   - A recording stops itself at 5% battery or below (`BATTERY_STOPPED`) and is still delivered. A start at that level is refused with `INSUFFICIENT_BATTERY`.
