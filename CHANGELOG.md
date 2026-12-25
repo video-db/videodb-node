@@ -42,6 +42,7 @@ Matches videodb-python 0.5.5. Capture binary 0.3.11 on macOS, Windows and Linux,
 - **`requestPermission()` reports a refusal.** It returned `'granted'` even when the user refused. It now returns `'denied'`. On macOS a refused screen request still returns `'granted'`, because the system doesn't tell it apart from an unanswered one. The new `getPermissionStatus()` returns `'undetermined'` there.
 
 - **Capture binary 0.3.11 behaviour.**
+  - On Windows, a display scaled above 100% is recorded at its real size.
   - Several recorder processes can now run under one OS account, so `INSTANCE_ALREADY_RUNNING` no longer occurs. Pass a stable `clientName`: recovery only picks up recordings from the same `clientName` and API environment.
   - A stop sent while a start is pending is honoured; the start rejects with `CAPTURE_INTERRUPTED`. If nothing was recorded, `stopRecording()` resolves `{ status: 'cancelled' }` and nothing is delivered, so check `status` before using `recordingId`. The stop's timeout counts from when the start settles.
   - A recording stops itself at 5% battery or below (`BATTERY_STOPPED`) and is still delivered. A start at that level is refused with `INSUFFICIENT_BATTERY`.
