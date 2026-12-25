@@ -14,9 +14,14 @@ import {
 } from './types';
 import { RecorderInstaller } from './installer';
 
-/** Native rejection with a stable code (for example TARGET_NOT_FOUND). */
+/**
+ * Native rejection with a stable code (for example TARGET_NOT_FOUND). `reason` is the plain
+ * message. `message` holds the recorder's raw result as JSON, as before 0.4.3. From 0.5.0 it
+ * holds the plain message too.
+ */
 export class CaptureCommandError extends Error {
   public readonly code: string;
+  public readonly reason: string;
   public readonly details: Record<string, unknown>;
   public readonly retryable?: boolean;
   constructor(result: unknown) {
@@ -24,12 +29,13 @@ export class CaptureCommandError extends Error {
       result && typeof result === 'object'
         ? (result as Record<string, unknown>)
         : {};
-    super(
+    const reason =
       typeof detail.message === 'string'
         ? detail.message
-        : 'Recorder command failed'
-    );
+        : 'Recorder command failed';
+    super(result === undefined ? reason : JSON.stringify(result));
     this.name = 'CaptureCommandError';
+    this.reason = reason;
     this.details =
       detail.details && typeof detail.details === 'object'
         ? { ...(detail.details as Record<string, unknown>) }

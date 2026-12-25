@@ -2,7 +2,7 @@
 
 ## [0.4.3] (2026-12-24)
 
-Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux, and key terms on live transcription. Several capture calls behave differently from 0.4.2; see Changed and Removed.
+Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux, and key terms on live transcription. Read Changed and Deprecated before you upgrade a capture app.
 
 ### Added
 
@@ -27,28 +27,34 @@ Matches videodb-python 0.5.5. Capture binary 0.3.10 on macOS, Windows and Linux,
 
 - **Microphone-only permissions.** Recorder 0.3.8 no longer requires Screen Recording on macOS or a saved screen-share grant on Linux for microphone-only recording. macOS system audio still requires Screen Recording; microphone-only recording without it has no echo cancellation. Windows behavior is unchanged.
 
-- **`startSession()` returns `Promise<CaptureSessionStarted>`**, the recorder's start acknowledgement with `recordingId` when available. It used to return `Promise<void>`, and it now rejects while a recording is active.
+- **`startSession()` returns `Promise<CaptureSessionStarted>`**, the recorder's start acknowledgement with `recordingId` when available. It used to return `Promise<void>`.
 - **The start reply no longer means live is up.** Wait for `recording-live` before using the live streams.
-- **`shutdown()` waits for processing**, up to 15 minutes, and rejects if delivery fails. Pass `{ waitForProcessing: false }` to stop without waiting. Delayed retries remain recoverable.
-- **Command errors are `CaptureCommandError`** with the recorder's `code`. They used to be an `Error` whose message was a JSON string.
+- **A live recording needs a token after it stops.** Pass `getRecorderToken`, or call `relayRecording()` on `recording-token-needed`. The video is not delivered without one.
+- **`shutdown()` waits for processing**, up to 15 minutes. If delivery fails or times out, or no token is supplied within 10 seconds of `recording-token-needed`, it warns and stops the recorder. Pass `{ waitForProcessing: false }` to stop without waiting, or `true` to get a rejection. Delayed retries remain recoverable.
+- **Command errors are `CaptureCommandError`**, an `Error` with `code`, `reason`, `details` and `retryable`. `message` is still the JSON string.
 - **A recorder `error` with no listener is logged** to `console.error` and no longer throws into the host app.
 - **Install.** A write error or a stalled download during `npm install` is reported as a skipped capture setup. The download stops after 60 seconds without activity.
 - **Dependencies.** Minimum versions are raised to patched releases: `axios` 1.20.0, `tar` 7.5.21, `ws` 8.21.0 and `form-data` 4.0.6. `uuid` is no longer a dependency; IDs come from Node's `crypto.randomUUID()`.
 - **WebSocket listener leak fixed.** `ws.receive()` and `ws.stream()` added a `close` listener for every message they waited on and kept it until the socket closed. A long call ended in `MaxListenersExceededWarning` and growing memory. Each wait now removes its listener when a message arrives.
-- **`requestPermission()` reports the real outcome.** It returned `'granted'` whenever the recorder acknowledged the request, including when the user refused. It now returns the recorder's status: `'granted'`, `'denied'`, `'restricted'` or `'undetermined'`.
+- **`requestPermission()` reports a refusal.** It returned `'granted'` even when the user refused. It now returns `'denied'`. On macOS a refused screen request still returns `'granted'`, because the system doesn't tell it apart from an unanswered one. The new `getPermissionStatus()` returns `'undetermined'` there.
 
 - **Capture binary 0.3.10 behaviour.**
   - Several recorder processes can now run under one OS account, so `INSTANCE_ALREADY_RUNNING` no longer occurs. Pass a stable `clientName`: recovery only picks up recordings from the same `clientName` and API environment.
-  - A stop sent while a start is pending is honoured; the start rejects with `CAPTURE_INTERRUPTED`. If nothing was recorded, `stopRecording()` resolves `{ status: 'cancelled' }` and nothing is delivered. `RecordingStopResult` is now `RecordingReadyResult | RecordingCancelledResult`; check `status` before using `recordingId`. The stop's timeout counts from when the start settles.
+  - A stop sent while a start is pending is honoured; the start rejects with `CAPTURE_INTERRUPTED`. If nothing was recorded, `stopRecording()` resolves `{ status: 'cancelled' }` and nothing is delivered, so check `status` before using `recordingId`. The stop's timeout counts from when the start settles.
   - A recording stops itself at 5% battery or below (`BATTERY_STOPPED`) and is still delivered. A start at that level is refused with `INSUFFICIENT_BATTERY`.
   - A deferred start that fails on the network reports `NETWORK_ERROR` instead of an authorization error. A macOS window recording with no frame within 3 seconds fails with `NATIVE_START_FAILED`.
   - Delivery stops after three confirmed processing failures. After `recording-token-error`, automatic token refresh stops. `listRecordings()` or `listLocalRecordings()` makes the recorder ask again; the SDK answers with a fresh token and a new retry budget, and never resends a token it already used.
   - `relayRecording()` throws the recorder's own error, retries `RECORDING_BUSY` briefly, and a relay that returns `complete` resolves `waitForProcessing()` at once.
-  - `ProcessingComplete.fileRetained` is optional, which can affect strict TypeScript code.
 
-### Removed
+### Deprecated
 
-- **Unsupported discard and stale local-file fields.** See the [capture guide](docs/capture.md).
+These keep working in 0.4.x. Each one emits a `DeprecationWarning` once per process, except the error format, which would warn on every error.
+
+- **`shutdown()` hiding a failed delivery.** From 0.5.0 it rejects and leaves the recorder running. Pass `{ waitForProcessing: true }` for that now.
+- **JSON in `CaptureCommandError.message`.** From 0.5.0 it is the plain message. Read `code` and `reason` instead.
+- **`requestPermission()` returning `'granted'` before access is granted.** From 0.5.0 it returns `'undetermined'`. Call `getPermissionStatus()` to check.
+- **`Lut.upload()` returning a URL.** From 0.5.0 it returns an upload ID when the server gives one. `generateStream()` uploads local files itself.
+- **`getUploadUrl()`, `uploadBytes()` and the `GetUploadUrl` type** in `utils/upload` and `types/response`. Removed in 0.5.0. Use `uploadFile()`.
 
 ## [0.4.2] (2026-11-24)
 

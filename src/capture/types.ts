@@ -185,7 +185,7 @@ export interface CaptureClientEvents {
   /** Recording error */
   'recording:error': { error: string; code?: string };
   /** Binary process error */
-  error: { type?: string; code?: string; message: string };
+  error: { type: string; code?: string; message: string };
   /** Binary process shutdown */
   shutdown: { code: number; signal?: string };
   /** Transcript data received */
@@ -321,10 +321,12 @@ export type WaitForProcessingOptions = (
   | { sessionId: string; recordingId?: never }
 ) & { timeoutMs?: number };
 export interface CaptureShutdownOptions {
-  /** Default true. Delayed native retries are retained for recovery instead of blocking shutdown.
-   * False suspends all pending work for recovery later. */
+  /** Wait for delivery before stopping. If delivery fails or times out, the default issues a
+   * DeprecationWarning and still stops the recorder. `true` rejects instead and leaves it running,
+   * which becomes the default in 0.5.0. `false` suspends pending work for recovery later.
+   * Delayed native retries never block shutdown. */
   waitForProcessing?: boolean;
-  /** Processing wait budget, default 15 minutes. On timeout the binary stays running. */
+  /** Processing wait budget, default 15 minutes. */
   timeoutMs?: number;
 }
 

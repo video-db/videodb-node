@@ -1,5 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { BinaryManager } from '../src/capture/binaryManager';
+import {
+  BinaryManager,
+  CaptureCommandError,
+} from '../src/capture/binaryManager';
 import { PROTOCOL_PREFIX } from '../src/capture/types';
 
 function fixture() {
@@ -98,6 +101,24 @@ test.each(['INSTANCE_ALREADY_RUNNING', 'INSTANCE_LOCK_UNAVAILABLE'])(
     expect(jest.getTimerCount()).toBe(0);
   }
 );
+
+test('a command error keeps the raw result as JSON in its message', () => {
+  const result = {
+    code: 'BUSY',
+    message: 'Busy',
+    details: { retryable: true },
+  };
+  const error = new CaptureCommandError(result);
+  expect(JSON.parse(error.message)).toEqual(result);
+  expect(error).toMatchObject({
+    code: 'BUSY',
+    reason: 'Busy',
+    retryable: true,
+  });
+  expect(new CaptureCommandError(undefined).message).toBe(
+    'Recorder command failed'
+  );
+});
 
 test('overlapping start and stop replies are matched by ID, including retry details', async () => {
   const { manager, child, internals } = fixture();
