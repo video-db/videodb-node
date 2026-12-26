@@ -101,8 +101,31 @@ export type SyncJobResponse = {
   output_url: string;
 };
 
+/** @deprecated Use `UploadInstructions`. Removed in 0.5.0. */
 export type GetUploadUrl = {
   upload_url: string;
+};
+
+/** A link for one part of a multipart upload. */
+export type UploadPart = {
+  part_number: number;
+  url: string;
+  expires_at?: string;
+};
+
+/**
+ * Where and how to send a file. A server without upload methods returns only
+ * `upload_url`, meant for a form POST.
+ */
+export type UploadInstructions = {
+  method?: string;
+  upload_url?: string;
+  upload_id?: string;
+  headers?: Record<string, string>;
+  fields?: Record<string, string>;
+  part_size?: number;
+  part_count?: number;
+  parts?: UploadPart[];
 };
 
 export type GetVideos = {

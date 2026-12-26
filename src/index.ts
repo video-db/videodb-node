@@ -108,6 +108,8 @@ export {
   RTStreamIndex,
 } from './core/rtstream';
 export type {
+  RTStreamDirectAlert,
+  RTStreamDirectAlertConfig,
   RTStreamTranscript,
   RTStreamTranscriptOptions,
   RTStreamTranscriptRecord,
@@ -306,3 +308,5 @@ export {
   type CaptureClientOptions,
   type TrackTypeValue,
 } from './capture';
+
+export type { AudioTrackActivity, AudioActivity, MicHolders } from './capture';

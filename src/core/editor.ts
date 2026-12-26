@@ -1,11 +1,14 @@
 import { ApiPath } from '@/constants';
-import { buildIframeEmbedCode } from '@/utils';
+import { buildIframeEmbedCode, deprecate } from '@/utils';
 import { InvalidRequestError, VideodbError } from '@/utils/error';
 import { HttpClient } from '@/utils/httpClient';
-import { uploadBytes } from '@/utils/upload';
+import { uploadContent, uploadForUrl } from '@/utils/upload';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { Connection } from './connection';
+
+/** Timelines larger than this are uploaded as a file instead of sent inline. */
+const MAX_TIMELINE_PAYLOAD_SIZE = 100 * 1024;
 
 export const AssetType = {
   video: 'video',
@@ -377,6 +380,8 @@ export interface LutConfig {
 export class Lut {
   public src: string;
   public intensity: number;
+  /** Set once a local file is uploaded by upload ID; sent instead of `src`. */
+  public uploadId?: string;
 
   constructor(config: LutConfig) {
     const intensity = config.intensity ?? 1.0;
@@ -392,14 +397,40 @@ export class Lut {
   }
 
   /**
-   * Upload a local `.cube` file and point `src` at the uploaded URL. A URL is
-   * left unchanged. Called by `EditorTimeline.generateStream()`.
+   * Upload a local `.cube` file and point `src` at the uploaded URL. A URL is left
+   * unchanged. `EditorTimeline.generateStream()` uploads local files itself, so
+   * calling this is optional. From 0.5.0 it returns an upload ID, kept in
+   * `uploadId`, when the server gives one.
    * Throws InvalidRequestError if the file cannot be read or the upload fails.
    */
   async upload(connection: Connection | HttpClient): Promise<string> {
     if (!this.isLocal()) return this.src;
     const vhttp =
       connection instanceof HttpClient ? connection : connection.vhttp;
+    this.src = await this.#send((content, name) =>
+      uploadForUrl(vhttp, content, name, 'text/plain', 'default')
+    );
+    this.uploadId = undefined;
+    deprecate(
+      'From videodb 0.5.0 Lut.upload() returns an upload ID instead of a URL. ' +
+        'EditorTimeline.generateStream() uploads local files itself.'
+    );
+    return this.src;
+  }
+
+  /** @internal Upload a local file once, as the server instructs. */
+  async _upload(vhttp: HttpClient): Promise<void> {
+    if (this.uploadId || !this.isLocal()) return;
+    const ref = await this.#send((content, name) =>
+      uploadContent(vhttp, content, name, 'text/plain', 'default')
+    );
+    if ('upload_id' in ref) this.uploadId = ref.upload_id;
+    else this.src = ref.url;
+  }
+
+  async #send<T>(
+    send: (content: Buffer, name: string) => Promise<T>
+  ): Promise<T> {
     let content: Buffer;
     try {
       content = await readFile(this.src);
@@ -409,23 +440,18 @@ export class Lut {
       );
     }
     try {
-      this.src = await uploadBytes(
-        vhttp,
-        content,
-        basename(this.src),
-        'text/plain',
-        'default'
-      );
+      return await send(content, basename(this.src));
     } catch (e) {
       throw new InvalidRequestError(
         `Failed to upload LUT: ${(e as Error).message}`,
         e
       );
     }
-    return this.src;
   }
 
   toJSON(): Record<string, unknown> {
+    if (this.uploadId)
+      return { upload_id: this.uploadId, intensity: this.intensity };
     return { src: this.src, intensity: this.intensity };
   }
 }
@@ -1092,14 +1118,38 @@ export class EditorTimeline {
       this.lut,
       ...this.tracks.flatMap(t => t.clips.map(i => i.clip.lut)),
     ];
-    for (const lut of luts) if (lut) await lut.upload(this.#vhttp);
+    for (const lut of luts) if (lut) await lut._upload(this.#vhttp);
     const res = await this.#vhttp.post<EditorStreamResponse, object>(
       [ApiPath.editor],
-      this.toJSON()
+      await this.#requestBody()
     );
     this.streamUrl = res.data?.streamUrl || null;
     this.playerUrl = res.data?.playerUrl || null;
     return this.streamUrl;
+  }
+
+  /** The timeline itself, or a reference to it once uploaded when it is too big to send. */
+  async #requestBody(): Promise<Record<string, unknown>> {
+    const timeline = this.toJSON();
+    const json = JSON.stringify(timeline);
+    if (Buffer.byteLength(json) <= MAX_TIMELINE_PAYLOAD_SIZE) return timeline;
+    try {
+      const ref = await uploadContent(
+        this.#vhttp,
+        json,
+        'timeline_data.json',
+        'application/json',
+        'default'
+      );
+      return 'upload_id' in ref
+        ? { timeline_upload_id: ref.upload_id }
+        : { timeline_url: ref.url };
+    } catch (e) {
+      throw new InvalidRequestError(
+        `Failed to upload timeline data: ${(e as Error).message}`,
+        e
+      );
+    }
   }
 
   async downloadStream(streamUrl: string): Promise<Record<string, unknown>> {

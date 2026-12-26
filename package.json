@@ -1,6 +1,6 @@
 {
   "name": "videodb",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "A NodeJS wrapper for VideoDB's API written in TypeScript",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -41,11 +41,18 @@
   },
   "binaryConfig": {
     "baseUrl": "https://artifacts.videodb.io/capture",
-    "version": "0.3.1",
+    "version": "0.3.11",
+    "platformVersions": {
+      "darwin-arm64": "0.3.11",
+      "darwin-x64": "0.3.11",
+      "win32-x64": "0.3.11",
+      "linux-x64": "0.3.11"
+    },
     "checksums": {
-      "darwin-arm64": "cefc35883acd53f63dc50f8deb186ea0a8e17c65e646af8e81a309251a220b9d",
-      "darwin-x64": "8b456607ba3628092081d92c1a22fcf4e8156f4e83b2d3d119bf0244eaa870b2",
-      "win32-x64": "e388639c15ab35ac32179d3fc05a363f0f71d4d90265c6b48fb1af56ecae7736"
+      "darwin-arm64": "779b52c5bfadfd7ee6efe4afa2013b7c90b06f0ea3448a823e2e5b68cb1bbd26",
+      "darwin-x64": "779b52c5bfadfd7ee6efe4afa2013b7c90b06f0ea3448a823e2e5b68cb1bbd26",
+      "win32-x64": "d0625db814dc2f381cdb6d861e9ab5a31427458878e9f461e348ad32067e03b8",
+      "linux-x64": "6d760c18cf9b7629241c39ce0ca957e9ed10a1e3115f272e4c0175e64534b7be"
     }
   },
   "repository": {
@@ -73,7 +80,6 @@
     "@types/jest": "^29.5.11",
     "@types/lodash": "^4.14.202",
     "@types/node": "^20.10.3",
-    "@types/uuid": "^9.0.8",
     "@types/ws": "^8.18.1",
     "@typescript-eslint/eslint-plugin": "^8.58.1",
     "@typescript-eslint/parser": "^8.58.1",
@@ -94,12 +100,11 @@
     "typescript": "^5.3.2"
   },
   "dependencies": {
-    "axios": "^1.15.0",
-    "form-data": "^4.0.0",
+    "axios": "^1.20.0",
+    "form-data": "^4.0.6",
     "lodash": "^4.17.21",
-    "tar": "^7.4.3",
-    "uuid": "^9.0.1",
-    "ws": "^8.19.0"
+    "tar": "^7.5.21",
+    "ws": "^8.21.0"
   },
   "browser": {
     "./dist/utils/openBrowser.js": "./dist/utils/openBrowser.browser.js"

@@ -89,4 +89,60 @@ export {
   type StartCaptureSessionClientConfig,
   type CaptureClientOptions,
   type TrackTypeValue,
+  type TrackSelector,
+  type CaptureSessionStarted,
+  type CaptureDelivery,
 } from './types';
+
+export type {
+  RecordingIdentity,
+  LocalRecordingStage,
+  ProcessingResult,
+  LocalRecording,
+  ProcessingComplete,
+  RecordingFailure,
+  RecorderTokenRequest,
+  RecorderTokenProvider,
+  RelayRecordingOptions,
+  RelayRecordingResult,
+  WaitForProcessingOptions,
+  CaptureShutdownOptions,
+} from './types';
+
+export type {
+  CaptureWindow,
+  AvailableWindows,
+  WindowEvent,
+  SwitchWindowOptions,
+  SetWindowEnabledOptions,
+  WindowEnabledResult,
+  StartLocalRecordingOptions,
+  LocalRecordingStarted,
+  LocalRecordingResult,
+  LocalRecordingFailure,
+  SessionRecordingReady,
+} from './types';
+export { CaptureCommandError } from './binaryManager';
+
+export type {
+  StartRecordingOptions,
+  ManagedRecording,
+  ManagedProcessingComplete,
+  ManagedProcessingProgress,
+  ManagedProgress,
+  ManagedRecordingReady,
+  ManagedRecordingFailure,
+  ManagedTokenRequest,
+  RecordingStopResult,
+  RecordingReadyResult,
+  RecordingCancelledResult,
+  RecorderCapabilities,
+} from './types';
+
+export type {
+  RecordingResolution,
+  RecordingNotice,
+  RecordingNotices,
+} from './types';
+
+export type { AudioTrackActivity, AudioActivity, MicHolders } from './types';

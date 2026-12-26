@@ -1,5 +1,66 @@
 # Changelog
 
+## [0.4.3] (2026-12-24)
+
+Matches videodb-python 0.5.5. Capture binary 0.3.11 on macOS, Windows and Linux, and key terms on live transcription. Read Changed and Deprecated before you upgrade a capture app.
+
+### Added
+
+- **Capture client identity.** Pass `clientName: "call-md"` to `CaptureClient` to identify your application to the recorder. Omit it to keep the recorder default identity.
+
+- **Direct alerts on a stream**: `rtstream.createAlert({ eventId, callbackUrl, segmentation, sampling, threshold, cooldownSeconds })`, `listAlerts()`, `getAlert(alertId)`, `enableAlert(alertId)` and `disableAlert(alertId)`. A direct alert checks one event on the stream's frames every window, with no understanding or index. `getAlert()` returns `status`, `runtimeStatus` and `health`. Same as videodb-python's `RTStream.create_alert()` and friends. Index alerts are unchanged.
+- **`rtstream.startTranscript(..., { keyterms })`**: names, acronyms or terms the transcriber should recognise and spell as given. Up to 100 strings of at most 50 characters, with `modelName: 'pro'`.
+- **Capture on Linux x64** (Ubuntu 22.04+, PipeWire and a ScreenCast portal), next to macOS 13+ (Apple Silicon and Intel) and Windows x64. All pin capture binary 0.3.11 with verified archive checksums. SDK and binary versions are independent.
+- **Instant start** when every channel is stored. Recording starts at once. The `recording-live` event says when the live streams are ready, and a `LIVE_UNAVAILABLE` notice means recording continues without them.
+- **`delivery` on the `startSession()` result and `recording-started`.** `recorder` means you get a video after the stop, `server` means the server keeps the stored channels, and `none` means nothing is kept. Capture binaries before 0.3.11 don't send it.
+- **Authorized deferred capture** with `startRecording()`, including `live: false`, audio-only recording, fresh-token delivery and recovery, processing progress and partial recordings.
+- **Controls.** Window controls, and `pauseTracks()` / `resumeTracks()` by track name or channel ID.
+- **Resolution and notices.** 720p or 1080p, recording notices and `getNotices()`. Capabilities report resolutions, notices and instant start, and stay optional for older binaries.
+- **Meeting events.** Typed `meeting-detected` and `meeting-ended`, with microphone activity and the detecting app.
+- **Audio activity and mic holders.** `getAudioActivity()` reports quiet time and pause state for each recorded audio source. `getMicHolders()` reports which apps hold the microphone and camera.
+- **New recording notices** for sustained overload, low battery (`LOW_BATTERY`, `BATTERY_STOPPED`) and loss of live media. Unknown codes still pass through.
+
+### Changed
+
+- **Local uploads go straight to S3 when the server offers it.** Big files are sent in parts. Timelines over 100 KB, LUT files and `generateText()` prompts over 250 KB go the same way, and a LUT is uploaded only once. Older servers still get the form upload.
+
+- **Preserve audio on video format changes.** Recorder 0.3.9 preserves full audio through stop when a video format change affects decoding. Such recordings have `partial: true` and `partialReason: "video_format_changed"`, with video held at the last good picture; this no longer means the recording failed. `video_dropout` is a new partial reason for video ending early. Preserve unknown reason strings. Partial media is distinct from delivery failure; wait for `processing-complete` to confirm ingestion.
+
+- **Microphone-only permissions.** Recorder 0.3.8 no longer requires Screen Recording on macOS or a saved screen-share grant on Linux for microphone-only recording. macOS system audio still requires Screen Recording; microphone-only recording without it has no echo cancellation. Windows behavior is unchanged.
+
+- **`startSession()` returns `Promise<CaptureSessionStarted>`**, the recorder's start acknowledgement with `recordingId` when available. It used to return `Promise<void>`.
+- **The start reply no longer means live is up** when every channel is stored. Wait for `recording-live` before using the live streams. Other sessions still start once the live streams are ready, and send no `recording-live` or recording notices.
+- **Set `store` to true if you want the recording later.** With every channel stored, the recorder delivers the video. With some stored, the server keeps those. With none stored, nothing is kept. If the screen isn't stored and only audio is, there is no exported video.
+- **A live session takes one screen or window plus audio, or audio only.** Anything else, such as two displays, fails with `LOCAL_CHANNELS_UNSUPPORTED`.
+- **A live recording needs a token after it stops** when every channel is stored. Pass `getRecorderToken`, or call `relayRecording()` on `recording-token-needed`. The video is not delivered without one.
+- **`shutdown()` waits for processing**, up to 15 minutes. If delivery fails or times out, or no token is supplied within 10 seconds of `recording-token-needed`, it warns and stops the recorder. Pass `{ waitForProcessing: false }` to stop without waiting, or `true` to get a rejection. Delayed retries remain recoverable. It doesn't wait for sessions with `delivery` `server` or `none`, and it stops a session that is still starting.
+- **Command errors are `CaptureCommandError`**, an `Error` with `code`, `reason`, `details` and `retryable`. `message` is still the JSON string.
+- **A recorder `error` with no listener is logged** to `console.error` and no longer throws into the host app.
+- **Install.** A write error or a stalled download during `npm install` is reported as a skipped capture setup. The download stops after 60 seconds without activity.
+- **Dependencies.** Minimum versions are raised to patched releases: `axios` 1.20.0, `tar` 7.5.21, `ws` 8.21.0 and `form-data` 4.0.6. `uuid` is no longer a dependency; IDs come from Node's `crypto.randomUUID()`.
+- **WebSocket listener leak fixed.** `ws.receive()` and `ws.stream()` added a `close` listener for every message they waited on and kept it until the socket closed. A long call ended in `MaxListenersExceededWarning` and growing memory. Each wait now removes its listener when a message arrives.
+- **`requestPermission()` reports a refusal.** It returned `'granted'` even when the user refused. It now returns `'denied'`. On macOS a refused screen request still returns `'granted'`, because the system doesn't tell it apart from an unanswered one. The new `getPermissionStatus()` returns `'undetermined'` there.
+
+- **Capture binary 0.3.11 behaviour.**
+  - On Windows, a display scaled above 100% is recorded at its real size.
+  - Several recorder processes can now run under one OS account, so `INSTANCE_ALREADY_RUNNING` no longer occurs. Pass a stable `clientName`: recovery only picks up recordings from the same `clientName` and API environment.
+  - A stop sent while a start is pending is honoured; the start rejects with `CAPTURE_INTERRUPTED`. If nothing was recorded, `stopRecording()` resolves `{ status: 'cancelled' }` and nothing is delivered, so check `status` before using `recordingId`. The stop's timeout counts from when the start settles.
+  - A recording stops itself at 5% battery or below (`BATTERY_STOPPED`) and is still delivered. A start at that level is refused with `INSUFFICIENT_BATTERY`.
+  - A deferred start that fails on the network reports `NETWORK_ERROR` instead of an authorization error. A macOS window recording with no frame within 3 seconds fails with `NATIVE_START_FAILED`.
+  - Delivery stops after three confirmed processing failures. After `recording-token-error`, automatic token refresh stops. `listRecordings()` or `listLocalRecordings()` makes the recorder ask again; the SDK answers with a fresh token and a new retry budget, and never resends a token it already used.
+  - `relayRecording()` throws the recorder's own error, retries `RECORDING_BUSY` briefly, and a relay that returns `complete` resolves `waitForProcessing()` at once.
+
+### Deprecated
+
+These keep working in 0.4.x. Each one emits a `DeprecationWarning` once per process, except the error format, which would warn on every error.
+
+- **`shutdown()` hiding a failed delivery.** From 0.5.0 it rejects and leaves the recorder running. Pass `{ waitForProcessing: true }` for that now.
+- **`startSession()` storing a channel that doesn't set `store`.** From 0.5.0 the default is `false`. Set `store: true` to keep the recording.
+- **JSON in `CaptureCommandError.message`.** From 0.5.0 it is the plain message. Read `code` and `reason` instead.
+- **`requestPermission()` returning `'granted'` before access is granted.** From 0.5.0 it returns `'undetermined'`. Call `getPermissionStatus()` to check.
+- **`Lut.upload()` returning a URL.** From 0.5.0 it returns an upload ID when the server gives one. `generateStream()` uploads local files itself.
+- **`getUploadUrl()`, `uploadBytes()` and the `GetUploadUrl` type** in `utils/upload` and `types/response`. Removed in 0.5.0. Use `uploadFile()`.
+
 ## [0.4.2] (2026-11-24)
 
 Matches videodb-python 0.5.4.

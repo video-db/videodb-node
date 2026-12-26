@@ -34,7 +34,10 @@ export interface ICollection extends CollectionBase {
     data: URLUploadConfig
   ) => Promise<Video | Audio | Image | undefined>;
   // Note: search method signature is more complex in implementation to support RTStream namespace
-  search: (query: string, options?: CollectionSearchOptions) => Promise<unknown>;
+  search: (
+    query: string,
+    options?: CollectionSearchOptions
+  ) => Promise<unknown>;
 }
 
 /**
@@ -258,6 +261,66 @@ export interface RTStreamTranscriptOptions {
   speakerLabels?: boolean;
   /** Upper bound on distinct speakers, 1-10. Requires `speakerLabels: true`. */
   maxSpeakers?: number;
+  /** Names, acronyms or terms to recognise and spell as given: up to 100 strings of at most 50 characters. Requires `modelName: 'pro'`. */
+  keyterms?: string[];
+}
+
+/**
+ * Options for a direct alert on an RTStream
+ */
+export interface RTStreamDirectAlertConfig {
+  /** ID of the event, from `connection.createEvent()`. Write its prompt as a condition that is true or false. */
+  eventId: string;
+  /** HTTPS URL that receives the alert */
+  callbackUrl: string;
+  /** WebSocket connection ID for real-time alerts */
+  wsConnectionId?: string;
+  /** Time window, e.g. `{ type: 'time', window: '5s' }`. 2 to 60 seconds, default 5 */
+  segmentation?: { type?: 'time'; window?: string | number };
+  /** Frames checked per window, e.g. `{ frameCount: 5 }`. 1 to 5, default 5 */
+  sampling?: { frameCount?: number };
+  /** Score from 0 to 100 at or above which the alert fires. Default 50 */
+  threshold?: number;
+  /** Minimum gap in seconds between two notifications. Default 30 */
+  cooldownSeconds?: number;
+  /** Evaluation profile. Only "standard" is supported */
+  profile?: 'standard';
+}
+
+/**
+ * A direct alert on an RTStream
+ */
+export interface RTStreamDirectAlert {
+  alertId: string;
+  rtstreamId: string;
+  eventId: string;
+  label?: string;
+  prompt?: string;
+  /** What was asked for: "enabled" or "disabled" */
+  status: 'enabled' | 'disabled';
+  /** What is happening: running, pending, degraded, waiting_for_stream or disabled */
+  runtimeStatus: string;
+  segmentation: { type: 'time'; window: string };
+  sampling: { frameCount: number };
+  threshold: number;
+  cooldownSeconds: number;
+  profile: string;
+  callbackUrl: string;
+  wsConnectionId?: string;
+  createdAt?: string;
+  /** Only from `getAlert()`. Null when it cannot be read */
+  health?: {
+    lastEvaluatedAt: number | null;
+    lastError: string | null;
+    coverage: {
+      scheduled: number;
+      evaluated: number;
+      matched: number;
+      unknown: number;
+      skipped: number;
+    };
+  } | null;
+  [key: string]: unknown;
 }
 
 /**

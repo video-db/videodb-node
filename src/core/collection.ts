@@ -32,7 +32,7 @@ import type {
 } from '@/types/response';
 import type { SearchResponse as SearchApiResponse } from '@/types/response';
 import { HttpClient } from '@/utils/httpClient';
-import { uploadToServer, uploadBytes } from '@/utils/upload';
+import { uploadContent, uploadToServer } from '@/utils/upload';
 import {
   DefaultSearchType,
   DefaultIndexType,
@@ -1028,10 +1028,10 @@ export class Collection implements ICollection {
       model_config: options.modelConfig,
     };
 
-    // Large prompts are uploaded via a presigned URL and sent as prompt_url.
+    // Large prompts are uploaded and sent as prompt_upload_id (or prompt_url).
     const payloadSize = Buffer.byteLength(JSON.stringify(payload), 'utf-8');
     if (payloadSize > MAX_GENERATE_TEXT_PAYLOAD_SIZE) {
-      const promptUrl = await uploadBytes(
+      const ref = await uploadContent(
         this.#vhttp,
         prompt,
         `generate_text_prompt_${Date.now()}.txt`,
@@ -1039,7 +1039,8 @@ export class Collection implements ICollection {
         this.id
       );
       delete payload.prompt;
-      payload.prompt_url = promptUrl;
+      if ('upload_id' in ref) payload.prompt_upload_id = ref.upload_id;
+      else payload.prompt_url = ref.url;
     }
 
     const res = await this.#vhttp.post<
